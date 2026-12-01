@@ -4,7 +4,7 @@ TrustMesh is a synthetic UPI pre-settlement fraud-screening prototype. It is not
 
 ## Technical architecture and request pipeline
 
-![TrustMesh technical architecture diagram showing the browser workbench, Node API, synthetic graph store, three risk agents, policy orchestrator, DRUNIX transaction gate, fraud registry, and verified ledger readback](docs/images/trustmesh-technical-architecture.svg)
+![TrustMesh technical architecture diagram showing the browser workbench, Node API, synthetic graph store, three risk agents, DRUNIX transaction gate and audit readback, plus the UMI approve-only settlement gate](docs/images/trustmesh-technical-architecture.svg)
 
 The regular browser request path includes DRUNIX. The API enriches requests with synthetic account and relationship context, runs all three scoring agents, applies policy, invokes the DRUNIX `TransactionGate`, and reads the committed decision and `AuditTrail` back before returning a successful result. Analyst review actions are committed and verified too. GitHub Actions provides a separate clean-network smoke run.
 
@@ -21,6 +21,7 @@ At startup, `server/data-store.cjs` generates synthetic accounts, merchants, dev
 | Policy | `server/agents/orchestrator.cjs` | Applies the maximum-score veto and blended-risk thresholds | `APPROVE`, `HOLD` or `BLOCK` |
 | Local response | `server.js`, `data/` | Updates recent decisions, held queue or block journal and audit/registry records | JSON response, updated tabs and graph |
 | Ledger integration | `server/ledger/drunix-client.cjs` + `chaincode/trustmesh/` | Submits each screening and review, then verifies on-chain readback | Transaction gate, fraud registry, and audit entries |
+| UMI settlement gate | `server/ledger/umi-client.cjs` | Screens the SI13 payment before staging `ReqSettle`; explicit submit action only for APPROVE | UMI async request status (not final-settlement proof) |
 
 ### System boundaries
 
@@ -58,7 +59,7 @@ The graph is an entity relationship view, not a standard chart. Nodes represent 
 
 ## Run locally
 
-Requirements: Node.js 20 or newer, Docker, Go, and a deployed DRUNIX test network for default required-ledger mode. Set `TRUSTMESH_DRUNIX_MODE=off` only when developing the UI without blockchain writes.
+Requirements: Node.js 20 or newer. DRUNIX screening-ledger mode also needs Docker, Go, and a deployed DRUNIX test network; UMI settlement gating additionally needs `TRUSTMESH_UMI_MODE=required` and an explicit `UMI_RISK_PARTY_MAP`. Set `TRUSTMESH_DRUNIX_MODE=off` when the host cannot reach a DRUNIX peer; UMI mode remains independently configured.
 
 ```powershell
 npm start
@@ -129,3 +130,9 @@ The local network is a developer sandbox. These writes do not touch real payment
 ## Scope and deployment boundary
 
 The workbench uses synthetic data and a local DRUNIX development network. It does not claim live UPI access, production identity verification, deployed KeyDB/YugabyteDB services, hosted gRPC inference, ONNX model serving, Kubernetes orchestration, or a persistent production DRUNIX network. Those require real services, credentials, infrastructure and security review.
+
+### Nfinite UMI Playground compatibility
+
+The Nfinite page at `https://sandbox.nfinite.in/umi5000/umi-playground` is a separate UMI Delivery-versus-Payment playground. Its API Explorer exposes UMI requests such as `ReqTransact` and `ReqSettle`, plus RTSP endpoints. This repository does not host the TrustMesh UI inside that page; the UI remains served by the TrustMesh Node app. The adapter includes a read-only SBI RTSP health check; requests from the current app runtime now time out, so configure outbound access from the Node server host before attempting a sandbox submission. A successful health check confirms endpoint reachability only, not a UMI ledger write or settlement.
+
+`server/ledger/umi-client.cjs` implements a separate UMI adapter. It validates the `ReqSettle` STT3 body, extracts the SI13 amount and wallet parties, maps those parties through `UMI_RISK_PARTY_MAP`, and runs the existing risk agents. Only APPROVE is staged for a separate operator submit action. HOLD is attached to the analyst review item and becomes staged only after approval; BLOCK and analyst rejection are never submitted. The API calls `POST /ReqSettle/{settlement-id}?action=STT3&type={assetType}` with `UseCase-Id` and the supplied request body. The UMI request is asynchronous, so TrustMesh labels an HTTP success as `SUBMITTED`; this adapter does not claim final on-chain settlement verification. See the README for run configuration and the operator flow.

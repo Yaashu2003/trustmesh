@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 330" role="img" aria-labelledby="title desc">
-<title id="title">TrustMesh system flow</title><desc id="desc">Browser to API, risk agents and policy decision, with optional DRUNIX ledger.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 420" role="img" aria-labelledby="title desc">
+<title id="title">TrustMesh system flow</title><desc id="desc">Browser to API, risk agents and policy decision, with a DRUNIX audit path and an APPROVE-only UMI DvP settlement gate.</desc>
 <defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0 0L9 3L0 6Z" fill="#57708a"/></marker></defs>
-<rect width="1100" height="330" rx="20" fill="#f4f7fb"/>
+<rect width="1100" height="420" rx="20" fill="#f4f7fb"/>
 <g font-family="Segoe UI,Arial,sans-serif" text-anchor="middle" fill="#15263d">
 <g><rect x="28" y="89" width="190" height="118" rx="14" fill="#fff" stroke="#b8c9dc" stroke-width="2"/><text x="123" y="125" font-size="18" font-weight="700">Analyst workbench</text><text x="123" y="154" font-size="14">Payment form + graph</text><text x="123" y="178" font-size="13" fill="#5d7189">public/</text></g>
 <g><rect x="270" y="89" width="170" height="118" rx="14" fill="#e7f1ff" stroke="#82a9d5" stroke-width="2"/><text x="355" y="128" font-size="18" font-weight="700">Node API</text><text x="355" y="157" font-size="14">Validate + persist</text><text x="355" y="181" font-size="13" fill="#5d7189">server.js</text></g>
@@ -9,5 +9,9 @@
 <g><rect x="780" y="89" width="145" height="118" rx="14" fill="#fff3dc" stroke="#e0b45e" stroke-width="2"/><text x="852" y="126" font-size="18" font-weight="700">Policy</text><text x="852" y="157" font-size="14">Approve / Hold</text><text x="852" y="180" font-size="14">/ Block</text></g>
 <g><rect x="966" y="89" width="112" height="118" rx="14" fill="#e9f7ef" stroke="#7ab991" stroke-width="2"/><text x="1022" y="126" font-size="17" font-weight="700">Review</text><text x="1022" y="157" font-size="13">Decision +</text><text x="1022" y="179" font-size="13">audit UI</text></g>
 <path d="M218 148H260M440 148H480M730 148H770M925 148H956" stroke="#57708a" stroke-width="3" marker-end="url(#arrow)"/>
-<rect x="356" y="267" width="390" height="43" rx="12" fill="#eef1f6" stroke="#abb8c9"/><text x="551" y="294" font-size="14" font-weight="600">Optional separate test: Go chaincode on DRUNIX ledger</text><path d="M610 240V257" stroke="#57708a" stroke-width="2" stroke-dasharray="5 5" marker-end="url(#arrow)"/>
+<rect x="356" y="267" width="390" height="43" rx="12" fill="#eef1f6" stroke="#abb8c9"/><text x="551" y="294" font-size="14" font-weight="600">DRUNIX chaincode commit + verified AuditTrail readback</text><path d="M610 240V257" stroke="#57708a" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="85" y="335" width="420" height="48" rx="12" fill="#e8f2ff" stroke="#82a9d5"/><text x="295" y="365" font-size="14" font-weight="600">UMI gate screens SI13 payment · HOLD pauses · BLOCK stops</text>
+<rect x="595" y="335" width="420" height="48" rx="12" fill="#e9f7ef" stroke="#7ab991"/><text x="805" y="365" font-size="14" font-weight="600">Explicit submit sends APPROVE to Nfinite ReqSettle</text>
+<path d="M852 207V322H505M505 359H585" fill="none" stroke="#3976c5" stroke-width="2.5" marker-end="url(#arrow)"/>
+<text x="550" y="407" font-size="11" fill="#5d7189">UMI HTTP acceptance is asynchronous; final settlement is verified in the UMI flow.</text>
 </g></svg>

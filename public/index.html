@@ -11,7 +11,7 @@
 <body>
   <header class="topbar">
     <a class="brand" href="/"><span class="brand-mark">T</span><span>trustmesh<small>PAYMENT PROTECTION</small></span></a>
-    <div class="top-center"><span class="live-dot"></span><span>DRUNIX sandbox</span><i></i><span class="top-muted">Pre-settlement risk workbench</span></div>
+    <div class="top-center"><span class="live-dot"></span><span>TrustMesh sandbox</span><i></i><span class="top-muted">Pre-settlement risk workbench</span></div>
     <div class="top-right"><span class="network-indicator"><b></b><span id="service-status">Connecting API…</span></span><span class="avatar">TM</span></div>
   </header>
   <main class="shell">
@@ -45,15 +45,25 @@
           <div class="signal-list"><label class="check-row"><input id="new-device" type="checkbox"><span class="checkmark"></span><span>New or unrecognised device</span><span class="signal-info" title="Device is not in the sender's known profile">i</span></label><label class="check-row"><input id="new-sim" type="checkbox"><span class="checkmark"></span><span>SIM changed recently</span><span class="signal-info" title="Recent SIM change is a takeover signal">i</span></label><label class="check-row"><input id="impossible-travel" type="checkbox"><span class="checkmark"></span><span>Impossible travel detected</span><span class="signal-info" title="1150 km in four minutes">i</span></label><label class="check-row"><input id="scripted-input" type="checkbox"><span class="checkmark"></span><span>Scripted interaction pattern</span><span class="signal-info" title="Robotic tap timing">i</span></label></div>
           <button class="primary-button" id="screen-button" type="submit"><span>Screen transaction</span><span>→</span></button>
           <p class="form-note"><span>◈</span> Decision is recorded before the payment can settle.</p>
+          <details class="umi-gate-details">
+            <summary>Screen a UMI DvP settlement</summary>
+            <p class="umi-help">TrustMesh will screen the SI13 payment leg. APPROVE stages it for a separate submit action; HOLD waits for analyst review; BLOCK never calls ReqSettle.</p>
+            <label class="field-label" for="umi-settlement-id">SETTLEMENT ID</label><input class="umi-input" id="umi-settlement-id" placeholder="SETTLE-T2BOND-2025-001">
+            <label class="field-label" for="umi-asset-type">ASSET TYPE</label><input class="umi-input" id="umi-asset-type" value="T2BOND">
+            <label class="field-label" for="umi-use-case">USE CASE ID</label><input class="umi-input" id="umi-use-case" value="dvp-t2bond-001">
+            <label class="field-label" for="umi-request">REQSETTLE JSON BODY</label><textarea class="umi-request" id="umi-request" rows="7" spellcheck="false" placeholder="Paste the JSON request body from the UMI API Explorer → ReqSettle."></textarea>
+            <p class="form-note" id="umi-connection-status">Checking UMI sandbox…</p>
+            <button class="primary-button" id="umi-preflight-button" type="button"><span>Run risk gate</span><span>→</span></button>
+          </details>
         </form>
       </aside>
     </section>
 
     <section class="panel decision-panel">
-      <div class="tabs-head"><div class="tabs" role="tablist"><button class="tab active" data-tab="decisions">Recent decisions <span id="decision-tab-count">0</span></button><button class="tab" data-tab="reviews">Review queue <span id="review-tab-count">0</span></button><button class="tab" data-tab="registry">Fraud registry</button><button class="tab" data-tab="ledger">DRUNIX ledger</button><button class="tab" data-tab="audit">Audit trail</button></div><div class="table-actions"><span class="refresh-state"><i></i> AUTO-UPDATED</span><button id="refresh-data" class="icon-button" title="Refresh data">↻</button></div></div>
+      <div class="tabs-head"><div class="tabs" role="tablist"><button class="tab active" data-tab="decisions">Recent decisions <span id="decision-tab-count">0</span></button><button class="tab" data-tab="reviews">Review queue <span id="review-tab-count">0</span></button><button class="tab" data-tab="umi">UMI settlements</button><button class="tab" data-tab="registry">Fraud registry</button><button class="tab" data-tab="ledger">DRUNIX ledger</button><button class="tab" data-tab="audit">Audit trail</button></div><div class="table-actions"><span class="refresh-state"><i></i> AUTO-UPDATED</span><button id="refresh-data" class="icon-button" title="Refresh data">↻</button></div></div>
       <div class="table-container" id="table-container"></div>
     </section>
-    <footer><span>TrustMesh <b>·</b> pre-settlement UPI risk orchestration</span><span>LOCAL SYNTHETIC ENVIRONMENT <b>·</b> DRUNIX ADAPTER</span></footer>
+    <footer><span>TrustMesh <b>·</b> pre-settlement risk orchestration</span><span>SYNTHETIC DATA <b>·</b> DRUNIX + UMI GATES</span></footer>
   </main>
   <div class="toast" id="toast" role="status"></div>
   <script src="/app.js" defer></script>

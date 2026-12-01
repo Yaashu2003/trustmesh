@@ -20,7 +20,9 @@ Open `http://127.0.0.1:4173` (or the port printed by your server). The app build
 2. The API runs three local agents: transaction-pattern (amount, velocity and time), behavioral (device, SIM, travel and automation signals), and graph-network (payment cycles, fan-in, pass-through and shared identities).
 3. The orchestrator combines their scores. A maximum agent score above `0.85` blocks; otherwise blended risk above `0.60` is held for review; lower risk is approved.
 4. The result appears in **Recent decisions** and the graph refreshes around the sender. A held payment can be approved or rejected by an analyst. Rejecting it adds its payee to the local fraud registry.
-5. The Go chaincode and DRUNIX workflow are the optional test-ledger integration. The local workbench itself uses local synthetic data and local decision/audit storage; it does not write every browser decision to a running DRUNIX peer automatically.
+5. In the configured local setup, each browser screening is submitted to DRUNIX `TransactionGate` and read back with its `AuditTrail` record before the UI reports it as verified. This is a TrustMesh/DRUNIX integration; it is separate from the Nfinite UMI Playground APIs described in the README.
+
+For an UMI DvP request, expand **Screen a UMI DvP settlement**, paste a `ReqSettle` JSON body, and click **Run risk gate**. Configure `TRUSTMESH_UMI_MODE=required` and `UMI_RISK_PARTY_MAP` first. APPROVE creates a staged record in **UMI settlements**; you must explicitly click **Submit ReqSettle** there. HOLD waits in **Review queue**; analyst approval stages it. BLOCK and analyst rejection do not submit UMI settlement requests. A successful UMI API response means submitted, not final-settled.
 
 ### Knowledge graph, in plain terms
 
@@ -100,6 +102,8 @@ Expected: **BLOCK**. Search `mule_01_a` in the graph and expand to 2 or 3 hops t
 | `server/agents/graph-network.cjs` | Cycles, fan-in, pass-through and relationship risk |
 | `server/agents/orchestrator.cjs` | Final approve/hold/block policy |
 | `chaincode/trustmesh/` | Go contracts for transaction gate, fraud registry and audit trail |
-| `drunix-platform/` and `.github/workflows/` | DRUNIX sandbox source and optional GitHub Actions ledger smoke workflow |
+| `server/ledger/drunix-client.cjs`, `chaincode/trustmesh/` | DRUNIX peer adapter and Go contracts |
+| `server/ledger/umi-client.cjs` | Nfinite UMI STT3 settlement gate; only APPROVE can be staged for explicit submission |
+| `drunix-platform/` and `.github/workflows/` | DRUNIX test-network source and GitHub Actions ledger smoke workflow |
 
 The full component map and endpoint list are in [ARCHITECTURE.md](../ARCHITECTURE.md). Runnable JSON examples are also in [README.md](../README.md).

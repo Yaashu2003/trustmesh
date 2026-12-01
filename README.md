@@ -84,11 +84,16 @@ See [Example runs](docs/EXAMPLE_RUNS.md) for the complete click-by-click explana
 - `api/agent.proto` — gRPC inference boundary contract.
 - `chaincode/trustmesh/` — Go chaincode contracts for transaction gate, fraud registry, and audit trail.
 
+`server/ledger/umi-client.cjs` implements the Nfinite UMI ReqSettle adapter and APPROVE-only staging gate.
+
 ## API
 
 - `GET /api/health`, `/api/overview`, `/api/graph`, `/api/search?q=...`
+- `GET /api/umi/status`, `/api/umi/health`, `/api/umi/pending`, `/api/umi/records`
 - `GET /api/entities/:id`, `/api/transactions`, `/api/reviews`, `/api/registry`, `/api/audit`, `/api/blocks`
 - `POST /api/transactions/analyze` — run the three agents and orchestrator, then record approve/block/hold outcome.
+- `POST /api/umi/preflight` — screen a UMI ReqSettle request and stage only an APPROVE.
+- `POST /api/umi/submit` — explicitly submit an approved staged request to UMI ReqSettle.
 - `POST /api/reviews/:id` — approve a held item and commit it.
 - `POST /api/reviews/reject` — reject a held item and register its payee.
 
@@ -117,6 +122,25 @@ npm start
 ### Run the on-chain DRUNIX smoke workflow
 
 The [Yaashu2003/drunix fork](https://github.com/Yaashu2003/drunix) includes a manual GitHub Actions workflow: [TrustMesh on DRUNIX test network](https://github.com/Yaashu2003/drunix/actions/workflows/trustmesh-testnet-smoke.yml). It runs the same chaincode integration against an ephemeral two-organization test network.
+
+### Nfinite UMI Playground
+
+The Nfinite [UMI Playground](https://sandbox.nfinite.in/umi5000/umi-playground) is a separate Delivery-versus-Payment sandbox. Its API Explorer lists UMI endpoints such as `ReqTransact` and `ReqSettle` and RTSP endpoints. TrustMesh keeps its DRUNIX decision audit and now also includes a distinct UMI settlement adapter. It does not run inside the Playground page. The adapter checks the documented SBI RTSP health endpoint, but the current app runtime's outbound request times out; configure network access from the Node server host before submitting. See [UMI compatibility and the pre-settlement boundary](ARCHITECTURE.md#nfinite-umi-playground-compatibility).
+
+TrustMesh now includes a separate UMI settlement gate. It screens the `SI13` payment amount from a UMI `ReqSettle` STT3 JSON body, maps its wallet parties to TrustMesh synthetic profiles, and stages only an `APPROVE` result. `HOLD` waits for the analyst review action; `BLOCK` never creates a settlement entry. A staged request is sent only after an operator clicks **Submit ReqSettle** in the **UMI settlements** tab. That final action writes to the external sandbox; it has not been triggered as part of this code verification.
+
+Configure the UMI connection and map the sample DvP participants to synthetic profiles before starting the app:
+
+```powershell
+$env:TRUSTMESH_UMI_MODE = 'required'
+$env:UMI_API_BASE_URL = 'https://sandbox.nfinite.in/umi5000/umi/v1/org1'
+$env:UMI_RISK_PARTY_MAP = '{"org2@wcbdc.in":"acc_000001","org1@wcbdc.in":"acc_000002"}'
+npm start
+```
+
+The adapter reads `paymentAmount`, `sender`, and `receiver` from the SI13 instruction. Mapping keys must match the UMI wallet address or custodian address; values must be valid TrustMesh account IDs. Open the screen form's **Screen a UMI DvP settlement** section and paste the request body from API Explorer → **ReqSettle**. The settlement id, asset type, and UseCase-Id must match that request. Screen it first; after APPROVE, open **UMI settlements** and explicitly submit it. A UMI HTTP success is shown as **SUBMITTED**, not as final settlement confirmation, because UMI requests are asynchronous. Existing review approval stages a held UMI request but does not submit it. Staged request bodies stay in server memory and are cleared when the server restarts; the local JSONL history stores status metadata only.
+
+For a deployment that only has the UMI sandbox and not a reachable local DRUNIX peer, set `TRUSTMESH_DRUNIX_MODE=off`; UMI screening and the submit gate still work, while the DRUNIX ledger tab is clearly local-only. If both ledgers are available, leave DRUNIX mode at `required` to record the TrustMesh decision there as well.
 
 The runner is temporary and tears down the network after the run. These are real ledger writes in an isolated DRUNIX test network, not real UPI transfers. Standard GitHub-hosted runners are free for public repositories; the workflow doesn't use Docker Desktop subscriptions or paid services. See [GitHub Actions billing](https://docs.github.com/en/actions/concepts/billing-and-usage).
 

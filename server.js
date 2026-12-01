@@ -9,16 +9,18 @@ const { scoreGraph } = require('./server/agents/graph-network.cjs');
 const { orchestrate } = require('./server/agents/orchestrator.cjs');
 const { KeyDBStore } = require('./server/storage/keydb.cjs');
 const { DrunixClient } = require('./server/ledger/drunix-client.cjs');
+const { UmiClient } = require('./server/ledger/umi-client.cjs');
 
 const ROOT = __dirname, PORT = Number(process.env.PORT || 4173);
 const TARGET = Math.max(1000, Math.min(500000, Number(process.env.TRUSTMESH_TRANSACTIONS || 300000)));
 const DATA = path.join(ROOT, 'data');
 fs.mkdirSync(DATA, { recursive: true });
-const store = new TrustMeshStore(TARGET), profileCache = new KeyDBStore(), drunix = new DrunixClient();
-const auditPath = path.join(DATA, 'audit.jsonl'), registryPath = path.join(DATA, 'registry.jsonl'), blockPath = path.join(DATA, 'blocks.jsonl'), ledgerPath = path.join(DATA, 'ledger.jsonl');
+const store = new TrustMeshStore(TARGET), profileCache = new KeyDBStore(), drunix = new DrunixClient(), umi = new UmiClient();
+const auditPath = path.join(DATA, 'audit.jsonl'), registryPath = path.join(DATA, 'registry.jsonl'), blockPath = path.join(DATA, 'blocks.jsonl'), ledgerPath = path.join(DATA, 'ledger.jsonl'), umiPath = path.join(DATA, 'umi.jsonl');
 let counters = { screened: 0, approved: 0, held: 0, blocked: 0, stoppedAmount: 0 };
 let previousHash = '0'.repeat(64), sequence = 0;
 const recentDecisions = [], reviewQueue = [];
+const umiPending = new Map();
 
 const agents = [
   { id: 'tvp', name: 'Transaction Pattern', description: 'Amount, velocity, and time-of-day deviations' },
@@ -31,9 +33,9 @@ function json(res, status, value) { res.writeHead(status, { 'content-type': 'app
 async function readBody(req) { let raw = ''; for await (const c of req) { raw += c; if (raw.length > 1_000_000) throw new Error('Request too large'); } try { return raw ? JSON.parse(raw) : {}; } catch { throw new Error('Body must be valid JSON'); } }
 function persist(file, value) { fs.appendFileSync(file, JSON.stringify(value) + '\n'); }
 function addAudit(entry) { const base = { sequence: ++sequence, at: new Date().toISOString(), ...entry, previousHash }; const hash = createHash('sha256').update(JSON.stringify(base)).digest('hex'); const record = { ...base, hash }; previousHash = hash; persist(auditPath, record); return record; }
-function snapshotDecision(d) { return { id: d.id, at: d.at, from: d.from, to: d.to, fromLabel: d.fromLabel, toLabel: d.toLabel, amount: d.amount, verdict: d.verdict, score: d.score, reason: d.reason, status: d.status, ledger: d.ledger || null }; }
+function snapshotDecision(d) { return { id: d.id, at: d.at, from: d.from, to: d.to, fromLabel: d.fromLabel, toLabel: d.toLabel, amount: d.amount, verdict: d.verdict, score: d.score, reason: d.reason, status: d.status, ledger: d.ledger || null, umi: d.umi || null }; }
 function viewNode(n) { return { id: n.id, type: n.type, bank: n.bank, label: n.label, vpa: n.vpa, risk: n.risk, age: n.age, average: n.avg, archetype: n.archetype || null, flagged: !!n.bl, shared: !!n.shared }; }
-function overview() { return { ...store.networkSummary(), counters, reviewCount: reviewQueue.length, agents, ledger: drunix.publicStatus(), environment: 'Synthetic development network', persistence: 'Local append-only JSONL audit, registry, and block records', generatedAt: iso(store.now) }; }
+function overview() { return { ...store.networkSummary(), counters, reviewCount: reviewQueue.length, agents, ledger: drunix.publicStatus(), umi: umi.publicStatus(), environment: 'Synthetic development network', persistence: 'Local append-only JSONL audit, registry, block, and UMI request records', generatedAt: iso(store.now) }; }
 function graph(focus, hops = 2) {
   const actualFocus = store.account(focus) ? focus : store.networkSummary().defaultFocus;
   const data = store.graphAround([actualFocus], { hops: Math.max(1, Math.min(4, hops)), windowSeconds: 86400, maxNodes: 70, maxEdges: 110 });
@@ -54,11 +56,11 @@ function graphContext(from, to) {
   const S = { now: store.now, nodes, edges, links, m: { yb: 0 } };
   return { S, graphStore: { recentEdges: (now, win, eligible) => edges.filter(e => now - e.t < win && eligible(e)) } };
 }
-function screen(input) {
+function screen(input, { maxAmount = 10000000 } = {}) {
   const sender = store.account(String(input.from || '')), receiver = store.account(String(input.to || ''));
   if (!sender || sender.type !== 'acct') throw new Error('Choose a valid sender account ID.');
   if (!receiver || !['acct', 'merch'].includes(receiver.type)) throw new Error('Choose a valid account or merchant payee ID.');
-  const amount = Number(input.amount); if (!Number.isFinite(amount) || amount <= 0 || amount > 10000000) throw new Error('Amount must be between ₹1 and ₹1,00,00,000.');
+  const amount = Number(input.amount); if (!Number.isFinite(amount) || amount <= 0 || amount > maxAmount) throw new Error(`Amount must be between ₹1 and ₹${maxAmount.toLocaleString('en-IN')}.`);
   const now = Date.now() / 1000, amountRupees = Math.round(amount), hour = Number.isFinite(Number(input.hour)) ? Number(input.hour) : new Date().getHours();
   const deviceId = input.newDevice ? `device_new_${randomUUID().slice(0, 8)}` : sender.homeDev;
   const simId = input.newSim ? `sim_new_${randomUUID().slice(0, 8)}` : sender.homeSim;
@@ -108,6 +110,19 @@ function localOnlyLedgerRecord(result) {
   return { provider: 'DRUNIX', mode: 'off', verified: false, transactionId: result.id, verdict: result.verdict, reason: 'Ledger integration disabled by configuration.' };
 }
 
+function persistUmiRecord(record) {
+  const entry = { ...record };
+  delete entry.request;
+  persist(umiPath, entry);
+}
+
+function stageUmiSettlement(transactionId, intent) {
+  const staged = { ...intent, trustmeshTransactionId: transactionId, status: 'READY', stagedAt: new Date().toISOString() };
+  umiPending.set(transactionId, staged);
+  persistUmiRecord({ transactionId, settlementId: staged.settlementId, assetType: staged.assetType, useCaseId: staged.useCaseId, status: staged.status, stagedAt: staged.stagedAt });
+  return { status: staged.status, settlementId: staged.settlementId, message: 'Risk approved. Submit the UMI settlement from the UMI Settlements tab.' };
+}
+
 function ledgerStatusText(result) {
   if (!result.ledger?.verified) return `Local-only decision · DRUNIX mode ${result.ledger?.mode || 'off'}`;
   return `DRUNIX ledger verified · ${result.ledger.channel}/${result.ledger.chaincode}`;
@@ -134,6 +149,14 @@ function recordReview(item, verdict, ledger) {
   const index = recentDecisions.findIndex(row => row.id === item.id);
   if (index >= 0) recentDecisions[index] = snapshotDecision(item);
   if (ledger?.verified) persist(ledgerPath, { ...ledger, from: item.from, to: item.to, amount: item.amount, action: 'REVIEW', at: ledger.verifiedAt });
+  if (item.umiIntent) {
+    item.umi = verdict === 'APPROVE'
+      ? stageUmiSettlement(item.id, item.umiIntent)
+      : { status: 'REJECTED', settlementId: item.umiIntent.settlementId, message: 'Analyst rejected the hold; UMI settlement was not submitted.' };
+    if (verdict !== 'APPROVE') persistUmiRecord({ transactionId: item.id, settlementId: item.umiIntent.settlementId, status: item.umi.status, at: new Date().toISOString() });
+    const latestIndex = recentDecisions.findIndex(row => row.id === item.id);
+    if (latestIndex >= 0) recentDecisions[latestIndex] = snapshotDecision(item);
+  }
   return item;
 }
 
@@ -151,7 +174,16 @@ const app = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`), p = url.pathname;
   try {
     if (req.method === 'OPTIONS') { res.writeHead(204, { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET,POST,OPTIONS', 'access-control-allow-headers': 'content-type' }); return res.end(); }
-    if (req.method === 'GET' && p === '/api/health') return json(res, 200, { ok: true, service: 'trustmesh-workbench', uptime: process.uptime(), ledger: drunix.publicStatus() });
+    if (req.method === 'GET' && p === '/api/health') return json(res, 200, { ok: true, service: 'trustmesh-workbench', uptime: process.uptime(), ledger: drunix.publicStatus(), umi: umi.publicStatus() });
+    if (req.method === 'GET' && p === '/api/umi/status') return json(res, 200, umi.publicStatus());
+    if (req.method === 'GET' && p === '/api/umi/health') {
+      try { return json(res, 200, await umi.health()); }
+      catch (error) { return json(res, error.statusCode || 502, { reachable: false, endpoint: umi.healthUrl, error: error.message }); }
+    }
+    if (req.method === 'GET' && p === '/api/umi/pending') return json(res, 200, {
+      enabled: umi.enabled,
+      settlements: [...umiPending.entries()].map(([id, item]) => ({ transactionId: id, settlementId: item.settlementId, assetType: item.assetType, useCaseId: item.useCaseId, status: item.status, stagedAt: item.stagedAt, lastError: item.lastError || null, submission: item.submission || null })).reverse(),
+    });
     if (req.method === 'GET' && p === '/api/overview') return json(res, 200, overview());
     if (req.method === 'GET' && p === '/api/graph') return json(res, 200, graph(url.searchParams.get('focus') || '', Number(url.searchParams.get('hops') || 2)));
     if (req.method === 'GET' && p === '/api/search') return json(res, 200, { results: store.search(url.searchParams.get('q') || '', 12).map(viewNode) });
@@ -161,6 +193,7 @@ const app = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p === '/api/audit') { const rows = fs.existsSync(auditPath) ? fs.readFileSync(auditPath, 'utf8').trim().split('\n').filter(Boolean).slice(-100).reverse().map(line => JSON.parse(line)) : []; return json(res, 200, { records: rows }); }
     if (req.method === 'GET' && p === '/api/blocks') { const rows = fs.existsSync(blockPath) ? fs.readFileSync(blockPath, 'utf8').trim().split('\n').filter(Boolean).slice(-100).reverse().map(line => JSON.parse(line)) : []; return json(res, 200, { blocks: rows }); }
     if (req.method === 'GET' && p === '/api/ledger') return json(res, 200, { enabled: drunix.enabled, records: readJsonl(ledgerPath) });
+    if (req.method === 'GET' && p === '/api/umi/records') return json(res, 200, { records: readJsonl(umiPath) });
     if (req.method === 'GET' && p === '/api/reviews') return json(res, 200, { reviews: reviewQueue.slice(0, 100) });
     if (req.method === 'POST' && p === '/api/transactions/analyze') {
       const result = screen(await readBody(req));
@@ -173,18 +206,71 @@ const app = http.createServer(async (req, res) => {
       result.status = ledgerStatusText(result);
       return json(res, 200, recordScreening(result));
     }
+    if (req.method === 'POST' && p === '/api/umi/preflight') {
+      const body = await readBody(req), intent = umi.parseSettlement(body);
+      const result = screen({ from: intent.from, to: intent.to, amount: intent.amount,
+        newDevice: body.newDevice, newSim: body.newSim, impossibleTravel: body.impossibleTravel, scriptedInput: body.scriptedInput }, { maxAmount: 100000000 });
+      result.ledger = drunix.enabled ? await drunix.commitDecision(result) : localOnlyLedgerRecord(result);
+      if (result.ledger.verified && result.ledger.verdict !== result.verdict) {
+        result.verdict = result.ledger.verdict;
+        result.reason = result.ledger.reason;
+        result.reasons = [...new Set([`DRUNIX fraud-registry override: ${result.ledger.reason}`, ...result.reasons])];
+      }
+      result.umiIntent = { ...intent, request: intent.body };
+      delete result.umiIntent.body;
+      result.umi = result.verdict === 'APPROVE'
+        ? stageUmiSettlement(result.id, result.umiIntent)
+        : { status: result.verdict === 'HOLD' ? 'REVIEW' : 'BLOCKED', settlementId: intent.settlementId,
+            message: result.verdict === 'HOLD' ? 'UMI settlement is paused until analyst approval.' : 'Risk BLOCK prevents ReqSettle.' };
+      result.status = result.verdict === 'APPROVE'
+        ? 'Risk approved · UMI settlement staged'
+        : result.verdict === 'HOLD' ? 'Risk hold · UMI settlement paused' : 'Risk blocked · UMI settlement stopped';
+      const saved = recordScreening(result);
+      if (result.verdict === 'HOLD') {
+        const review = reviewQueue.find(row => row.id === result.id);
+        if (review) review.umiIntent = result.umiIntent;
+        persistUmiRecord({ transactionId: result.id, settlementId: intent.settlementId, status: 'REVIEW', at: new Date().toISOString() });
+      } else if (result.verdict === 'BLOCK') {
+        persistUmiRecord({ transactionId: result.id, settlementId: intent.settlementId, status: 'BLOCKED', at: new Date().toISOString() });
+      }
+      delete saved.umiIntent;
+      return json(res, 200, saved);
+    }
+    if (req.method === 'POST' && p === '/api/umi/submit') {
+      const body = await readBody(req), transactionId = String(body.transactionId || ''), intent = umiPending.get(transactionId);
+      if (!intent) return json(res, 404, { error: 'No approved UMI settlement is staged for that TrustMesh decision.' });
+      if (intent.status === 'SUBMITTING') return json(res, 409, { error: 'UMI settlement submission is already in progress.' });
+      if (intent.status === 'SUBMITTED') return json(res, 409, { error: 'UMI settlement was already submitted; do not resubmit it.' });
+      intent.status = 'SUBMITTING';
+      try {
+        intent.submission = await umi.submitSettlement(intent);
+        intent.status = 'SUBMITTED';
+        delete intent.lastError;
+        intent.submittedAt = intent.submission.submittedAt;
+        persistUmiRecord({ transactionId, settlementId: intent.settlementId, status: intent.status, submittedAt: intent.submittedAt, httpStatus: intent.submission.httpStatus, requestId: intent.submission.requestId });
+        const decision = recentDecisions.find(row => row.id === transactionId);
+        if (decision) decision.umi = { status: intent.status, settlementId: intent.settlementId, submittedAt: intent.submittedAt };
+        return json(res, 200, { transactionId, status: intent.status, settlementId: intent.settlementId, submission: intent.submission });
+      } catch (error) {
+        intent.status = 'ERROR'; intent.lastError = error.message;
+        persistUmiRecord({ transactionId, settlementId: intent.settlementId, status: intent.status, at: new Date().toISOString(), error: error.message });
+        return json(res, error.statusCode || 502, { transactionId, status: intent.status, settlementId: intent.settlementId, error: error.message });
+      }
+    }
     if (req.method === 'POST' && p === '/api/reviews/reject') {
       const body = await readBody(req), i = reviewQueue.findIndex(row => row.id === body.id);
       if (i < 0) return json(res, 404, { error: 'Review item not found' });
       const item = reviewQueue[i], ledger = drunix.enabled ? await drunix.resolveHold(item, 'BLOCK', 'Analyst rejected held transaction') : localOnlyLedgerRecord(item);
       reviewQueue.splice(i, 1);
-      return json(res, 200, recordReview(item, 'BLOCK', ledger));
+      const reviewed = recordReview(item, 'BLOCK', ledger); delete reviewed.umiIntent;
+      return json(res, 200, reviewed);
     }
     if (req.method === 'POST' && p.startsWith('/api/reviews/')) {
       const id = decodeURIComponent(p.slice('/api/reviews/'.length)), i = reviewQueue.findIndex(row => row.id === id); if (i < 0) return json(res, 404, { error: 'Review item not found' });
       const item = reviewQueue[i], ledger = drunix.enabled ? await drunix.resolveHold(item, 'APPROVE', 'Analyst approved held transaction') : localOnlyLedgerRecord(item);
       reviewQueue.splice(i, 1);
-      return json(res, 200, recordReview(item, 'APPROVE', ledger));
+      const reviewed = recordReview(item, 'APPROVE', ledger); delete reviewed.umiIntent;
+      return json(res, 200, reviewed);
     }
     if (req.method === 'GET' && p.startsWith('/api/')) return json(res, 404, { error: 'API route not found' });
     return sendStatic(res, p);
