@@ -28,7 +28,10 @@ func (c *FraudRegistry) Register(ctx contractapi.TransactionContextInterface, ac
 	if err != nil {
 		return err
 	}
-	entry := RegistryEntry{AccountHash: accountHash, Reason: reason, ReporterOrg: reporterOrg, CreatedAt: txTime.AsTime().UTC().Format("2006-01-02T15:04:05.999999999Z07:00")}
+	entry := RegistryEntry{
+		AccountHash: accountHash, Reason: reason, ReporterOrg: reporterOrg,
+		CreatedAt: txTime.AsTime().UTC().Format("2006-01-02T15:04:05.999999999Z07:00"),
+	}
 	encoded, err := json.Marshal(entry)
 	if err != nil {
 		return err
@@ -49,4 +52,24 @@ func (c *FraudRegistry) Check(ctx contractapi.TransactionContextInterface, accou
 		return nil, err
 	}
 	return &entry, nil
+}
+
+func (c *FraudRegistry) List(ctx contractapi.TransactionContextInterface) ([]*RegistryEntry, error) {
+	iter, err := ctx.GetStub().GetStateByRange("registry:", "registry:~")
+	if err != nil {
+		return nil, err
+	}
+	defer iter.Close()
+	entries := []*RegistryEntry{}
+	for iter.HasNext() {
+		item, err := iter.Next()
+		if err != nil {
+			return nil, err
+		}
+		var entry RegistryEntry
+		if err := json.Unmarshal(item.Value, &entry); err == nil {
+			entries = append(entries, &entry)
+		}
+	}
+	return entries, nil
 }

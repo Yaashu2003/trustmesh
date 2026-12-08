@@ -56,7 +56,7 @@ function graphContext(from, to) {
   const S = { now: store.now, nodes, edges, links, m: { yb: 0 } };
   return { S, graphStore: { recentEdges: (now, win, eligible) => edges.filter(e => now - e.t < win && eligible(e)) } };
 }
-function screen(input, { maxAmount = 10000000 } = {}) {
+function screen(input, { maxAmount = 10000000, drunixPreCheck = null } = {}) {
   const sender = store.account(String(input.from || '')), receiver = store.account(String(input.to || ''));
   if (!sender || sender.type !== 'acct') throw new Error('Choose a valid sender account ID.');
   if (!receiver || !['acct', 'merch'].includes(receiver.type)) throw new Error('Choose a valid account or merchant payee ID.');
@@ -77,11 +77,16 @@ function screen(input, { maxAmount = 10000000 } = {}) {
   if (!S.nodes.has(deviceId)) S.nodes.set(deviceId, store.nodes.get(deviceId));
   if (!S.nodes.has(simId)) S.nodes.set(simId, store.nodes.get(simId));
   const graphResult = scoreGraph(tx, S, { graph: true, share: true }, { WIN: 90, sigmoid, logit, devCount: (id, bank) => store.devCount(id, bank), graphStore });
-  const knownFlag = store.registry.has(sender.id) || store.registry.has(receiver.id);
+  const drunixFlag = !!(drunixPreCheck?.senderHit || drunixPreCheck?.receiverHit);
+  const knownFlag = store.registry.has(sender.id) || store.registry.has(receiver.id) || drunixFlag;
   const decision = orchestrate({ tvp: knownFlag ? 1 : tvp.score, behavior: behavior.score, graph: graphResult.score });
   const verdict = decision.verdict;
-  const reasons = [...new Set([...(knownFlag ? ['Sender or payee is listed in the shared fraud registry'] : []), ...tvp.reasons, ...behavior.reasons, ...graphResult.reasons])];
-  return { id: tx.id, at: new Date().toISOString(), from: sender.id, to: receiver.id, fromLabel: sender.label, toLabel: receiver.label, amount: amountRupees, verdict, score: Math.round(decision.score * 1000) / 1000, blendedScore: Math.round(decision.blended * 1000) / 1000, reason: decision.reason, reasons, agents: { tvp: { score: tvp.score, reasons: tvp.reasons }, behavior: { score: behavior.score, reasons: behavior.reasons }, graph: { score: graphResult.score, reasons: graphResult.reasons, subgraph: graphResult.subgraph, messagePassing: graphResult.messagePassing } }, graphEvidence: graphResult };
+  const drunixReasons = [];
+  if (drunixFlag) drunixReasons.push('DRUNIX shared FraudRegistry pre-check hit across organizations');
+  if ((drunixPreCheck?.senderProfile?.totalFlagged || 0) > 0) drunixReasons.push(`DRUNIX account profile shows ${drunixPreCheck.senderProfile.totalFlagged} prior cross-bank risk flag(s)`);
+  const reasons = [...new Set([...drunixReasons, ...(knownFlag ? ['Sender or payee is listed in the shared fraud registry'] : []), ...tvp.reasons, ...behavior.reasons, ...graphResult.reasons])];
+  const signalsMask = ['newDevice', 'newSim', 'impossibleTravel', 'scriptedInput'].filter(k => !!input[k]).join(',') || 'none';
+  return { id: tx.id, at: new Date().toISOString(), from: sender.id, to: receiver.id, fromLabel: sender.label, toLabel: receiver.label, amount: amountRupees, verdict, score: Math.round(decision.score * 1000) / 1000, blendedScore: Math.round(decision.blended * 1000) / 1000, reason: decision.reason, reasons, evidence: { deviceId, simId, signalsMask }, drunixPreCheck, agents: { tvp: { score: tvp.score, reasons: tvp.reasons }, behavior: { score: behavior.score, reasons: behavior.reasons }, graph: { score: graphResult.score, reasons: graphResult.reasons, subgraph: graphResult.subgraph, messagePassing: graphResult.messagePassing } }, graphEvidence: graphResult };
 }
 
 function recordScreening(result) {
@@ -125,7 +130,32 @@ function stageUmiSettlement(transactionId, intent) {
 
 function ledgerStatusText(result) {
   if (!result.ledger?.verified) return `Local-only decision · DRUNIX mode ${result.ledger?.mode || 'off'}`;
-  return `DRUNIX ledger verified · ${result.ledger.channel}/${result.ledger.chaincode}`;
+  const vel = result.ledger.crossBankVelocity > 1 ? ` · vel ${result.ledger.crossBankVelocity}` : '';
+  return `DRUNIX verified · ${result.ledger.channel}/${result.ledger.chaincode}${vel}`;
+}
+
+async function runDrunixPreCheck(from, to) {
+  if (!drunix.enabled || !from || !to) return null;
+  const [senderHit, receiverHit, senderProfile] = await Promise.all([
+    drunix.checkRegistry(from),
+    drunix.checkRegistry(to),
+    drunix.getAccountRisk(from),
+  ]);
+  return { senderHit, receiverHit, senderProfile };
+}
+
+async function screenWithDrunix(input, opts = {}) {
+  const drunixPreCheck = await runDrunixPreCheck(input.from, input.to);
+  const result = screen(input, { ...opts, drunixPreCheck });
+  const evidence = result.evidence;
+  delete result.evidence;
+  result.ledger = drunix.enabled ? await drunix.commitDecision(result, evidence) : localOnlyLedgerRecord(result);
+  if (result.ledger.verified && result.ledger.verdict !== result.verdict) {
+    result.verdict = result.ledger.verdict;
+    result.reason = result.ledger.reason;
+    result.reasons = [...new Set([`DRUNIX on-chain enforcement: ${result.ledger.reason}`, ...result.reasons])];
+  }
+  return result;
 }
 
 function recordReview(item, verdict, ledger) {
@@ -192,30 +222,25 @@ const app = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p === '/api/registry') return json(res, 200, { records: [...store.registry].map(([id, r]) => ({ id, label: store.account(id)?.label || id, bank: store.account(id)?.bank, reason: r.why, source: r.source, at: iso(r.t) })).slice(-100).reverse() });
     if (req.method === 'GET' && p === '/api/audit') { const rows = fs.existsSync(auditPath) ? fs.readFileSync(auditPath, 'utf8').trim().split('\n').filter(Boolean).slice(-100).reverse().map(line => JSON.parse(line)) : []; return json(res, 200, { records: rows }); }
     if (req.method === 'GET' && p === '/api/blocks') { const rows = fs.existsSync(blockPath) ? fs.readFileSync(blockPath, 'utf8').trim().split('\n').filter(Boolean).slice(-100).reverse().map(line => JSON.parse(line)) : []; return json(res, 200, { blocks: rows }); }
-    if (req.method === 'GET' && p === '/api/ledger') return json(res, 200, { enabled: drunix.enabled, records: readJsonl(ledgerPath) });
+    if (req.method === 'GET' && p === '/api/ledger') return json(res, 200, { enabled: drunix.enabled, capabilities: drunix.capabilities(), records: readJsonl(ledgerPath) });
+    if (req.method === 'GET' && p === '/api/drunix/state') {
+      if (!drunix.enabled) return json(res, 200, { enabled: false, mode: drunix.mode, capabilities: drunix.capabilities(), decisions: [], holds: [], registry: [], audit: [] });
+      const [decisions, holds, registry, audit] = await Promise.all([
+        drunix.listDecisions(), drunix.listPendingHolds(), drunix.listRegistry(), drunix.listAudit(),
+      ]);
+      return json(res, 200, { enabled: true, mode: drunix.mode, capabilities: drunix.capabilities(), decisions, holds, registry, audit });
+    }
     if (req.method === 'GET' && p === '/api/umi/records') return json(res, 200, { records: readJsonl(umiPath) });
     if (req.method === 'GET' && p === '/api/reviews') return json(res, 200, { reviews: reviewQueue.slice(0, 100) });
     if (req.method === 'POST' && p === '/api/transactions/analyze') {
-      const result = screen(await readBody(req));
-      result.ledger = drunix.enabled ? await drunix.commitDecision(result) : localOnlyLedgerRecord(result);
-      if (result.ledger.verified && result.ledger.verdict !== result.verdict) {
-        result.verdict = result.ledger.verdict;
-        result.reason = result.ledger.reason;
-        result.reasons = [...new Set([`DRUNIX fraud-registry override: ${result.ledger.reason}`, ...result.reasons])];
-      }
+      const result = await screenWithDrunix(await readBody(req));
       result.status = ledgerStatusText(result);
       return json(res, 200, recordScreening(result));
     }
     if (req.method === 'POST' && p === '/api/umi/preflight') {
       const body = await readBody(req), intent = umi.parseSettlement(body);
-      const result = screen({ from: intent.from, to: intent.to, amount: intent.amount,
+      const result = await screenWithDrunix({ from: intent.from, to: intent.to, amount: intent.amount,
         newDevice: body.newDevice, newSim: body.newSim, impossibleTravel: body.impossibleTravel, scriptedInput: body.scriptedInput }, { maxAmount: 100000000 });
-      result.ledger = drunix.enabled ? await drunix.commitDecision(result) : localOnlyLedgerRecord(result);
-      if (result.ledger.verified && result.ledger.verdict !== result.verdict) {
-        result.verdict = result.ledger.verdict;
-        result.reason = result.ledger.reason;
-        result.reasons = [...new Set([`DRUNIX fraud-registry override: ${result.ledger.reason}`, ...result.reasons])];
-      }
       result.umiIntent = { ...intent, request: intent.body };
       delete result.umiIntent.body;
       result.umi = result.verdict === 'APPROVE'
@@ -243,14 +268,17 @@ const app = http.createServer(async (req, res) => {
       if (intent.status === 'SUBMITTED') return json(res, 409, { error: 'UMI settlement was already submitted; do not resubmit it.' });
       intent.status = 'SUBMITTING';
       try {
+        const drunixLock = await drunix.authorizeSettlement(transactionId, intent.settlementId);
         intent.submission = await umi.submitSettlement(intent);
+        const drunixConfirm = await drunix.confirmSettlement(transactionId, intent.settlementId, intent.submission.requestId);
         intent.status = 'SUBMITTED';
+        intent.drunixSettlement = { lock: drunixLock, confirm: drunixConfirm };
         delete intent.lastError;
         intent.submittedAt = intent.submission.submittedAt;
-        persistUmiRecord({ transactionId, settlementId: intent.settlementId, status: intent.status, submittedAt: intent.submittedAt, httpStatus: intent.submission.httpStatus, requestId: intent.submission.requestId });
+        persistUmiRecord({ transactionId, settlementId: intent.settlementId, status: intent.status, submittedAt: intent.submittedAt, httpStatus: intent.submission.httpStatus, requestId: intent.submission.requestId, drunixSettlementStatus: drunixConfirm.settlementStatus });
         const decision = recentDecisions.find(row => row.id === transactionId);
         if (decision) decision.umi = { status: intent.status, settlementId: intent.settlementId, submittedAt: intent.submittedAt };
-        return json(res, 200, { transactionId, status: intent.status, settlementId: intent.settlementId, submission: intent.submission });
+        return json(res, 200, { transactionId, status: intent.status, settlementId: intent.settlementId, submission: intent.submission, drunixSettlement: intent.drunixSettlement });
       } catch (error) {
         intent.status = 'ERROR'; intent.lastError = error.message;
         persistUmiRecord({ transactionId, settlementId: intent.settlementId, status: intent.status, at: new Date().toISOString(), error: error.message });

@@ -22,6 +22,10 @@ function shellQuote(value) {
   return `'${String(value).replaceAll("'", "'\\''")}'`;
 }
 
+function hashId(value) {
+  return `sha256:${createHash('sha256').update(String(value || '')).digest('hex')}`;
+}
+
 class DrunixClient {
   constructor() {
     this.mode = (process.env.TRUSTMESH_DRUNIX_MODE || 'required').toLowerCase();
@@ -29,11 +33,23 @@ class DrunixClient {
     this.networkDir = process.env.DRUNIX_TEST_NETWORK || path.join(ROOT, 'drunix-platform', 'drunix-network', 'test-network');
     this.channel = process.env.DRUNIX_CHANNEL || 'mychannel';
     this.chaincode = process.env.DRUNIX_CHAINCODE || 'trustmesh';
+    this.privateEvidenceEnabled = (process.env.TRUSTMESH_DRUNIX_PRIVATE_EVIDENCE || 'off').toLowerCase() === 'on';
     this.lastVerifiedAt = null;
     this.lastTransactionId = null;
   }
 
   get enabled() { return this.mode === 'required'; }
+
+  capabilities() {
+    return {
+      fraudRegistryPreCheck: true,
+      crossBankVelocity: true,
+      deterministicPolicyGate: true,
+      settlementLock: true,
+      keydbPrivateEvidence: this.privateEvidenceEnabled,
+      stateDbQueries: true,
+    };
+  }
 
   publicStatus() {
     return {
@@ -44,6 +60,7 @@ class DrunixClient {
       chaincode: this.chaincode,
       lastVerifiedAt: this.lastVerifiedAt,
       lastTransactionId: this.lastTransactionId,
+      capabilities: this.capabilities(),
     };
   }
 
@@ -95,19 +112,31 @@ class DrunixClient {
     }
   }
 
-  async query(functionName, args) {
+  async query(functionName, args, { allowEmpty = false } = {}) {
     const input = JSON.stringify({ Args: [functionName, ...args] });
     const command = `peer chaincode query -C ${shellQuote(this.channel)} -n ${shellQuote(this.chaincode)} -c ${shellQuote(input)}`;
     const { stdout } = await this.runPeer(command);
-    const objectStart = stdout.indexOf('{'), objectEnd = stdout.lastIndexOf('}');
-    const raw = objectStart >= 0 && objectEnd >= objectStart ? stdout.slice(objectStart, objectEnd + 1) : stdout;
+    if (!stdout && allowEmpty) return null;
+    const arrStart = stdout.indexOf('['), arrEnd = stdout.lastIndexOf(']');
+    const objStart = stdout.indexOf('{'), objEnd = stdout.lastIndexOf('}');
+    let raw = stdout;
+    if (arrStart >= 0 && (objStart < 0 || arrStart < objStart) && arrEnd >= arrStart) raw = stdout.slice(arrStart, arrEnd + 1);
+    else if (objStart >= 0 && objEnd >= objStart) raw = stdout.slice(objStart, objEnd + 1);
+    else if (allowEmpty && (!raw || raw === 'null')) return null;
     try { return JSON.parse(raw); }
     catch (error) { throw new LedgerError(`DRUNIX query returned invalid JSON: ${stdout.slice(0, 500)}`, error); }
   }
 
-  async invoke(functionName, args) {
+  async invoke(functionName, args, transientMap = null) {
     const input = JSON.stringify({ Args: [functionName, ...args] });
-    const command = `peer chaincode invoke -o localhost:7050 -C ${shellQuote(this.channel)} -n ${shellQuote(this.chaincode)} -c ${shellQuote(input)} --tls --cafile "$ORDERER_CA" --peerAddresses localhost:7051 --tlsRootCertFiles "$PEER0_ORG1_CA" --peerAddresses localhost:9051 --tlsRootCertFiles "$PEER0_ORG2_CA"`;
+    let transientFlag = '';
+    if (transientMap && Object.keys(transientMap).length > 0) {
+      const encoded = Object.fromEntries(
+        Object.entries(transientMap).map(([k, v]) => [k, Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64')])
+      );
+      transientFlag = ` --transient ${shellQuote(JSON.stringify(encoded))}`;
+    }
+    const command = `peer chaincode invoke -o localhost:7050 -C ${shellQuote(this.channel)} -n ${shellQuote(this.chaincode)} -c ${shellQuote(input)}${transientFlag} --tls --cafile "$ORDERER_CA" --peerAddresses localhost:7051 --tlsRootCertFiles "$PEER0_ORG1_CA" --peerAddresses localhost:9051 --tlsRootCertFiles "$PEER0_ORG2_CA"`;
     return this.runPeer(command);
   }
 
@@ -137,12 +166,42 @@ class DrunixClient {
     throw new LedgerError(`DRUNIX commit evidence for ${transactionId} was not confirmed: ${lastError?.message || 'readback mismatch'}`, lastError);
   }
 
-  async commitDecision(result) {
+  async checkRegistry(accountId) {
+    if (!this.enabled) return null;
+    return this.query('FraudRegistry:Check', [hashId(accountId)], { allowEmpty: true });
+  }
+
+  async getAccountRisk(accountId) {
+    if (!this.enabled) return null;
+    return this.query('TransactionGate:GetAccountRisk', [hashId(accountId)], { allowEmpty: true });
+  }
+
+  async listDecisions() {
+    if (!this.enabled) return [];
+    return (await this.query('TransactionGate:ListDecisions', [], { allowEmpty: true })) || [];
+  }
+
+  async listPendingHolds() {
+    if (!this.enabled) return [];
+    return (await this.query('TransactionGate:ListPendingHolds', [], { allowEmpty: true })) || [];
+  }
+
+  async listRegistry() {
+    if (!this.enabled) return [];
+    return (await this.query('FraudRegistry:List', [], { allowEmpty: true })) || [];
+  }
+
+  async listAudit() {
+    if (!this.enabled) return [];
+    return (await this.query('AuditTrail:List', [], { allowEmpty: true })) || [];
+  }
+
+  async commitDecision(result, evidence = null) {
     if (!this.enabled) return { verified: false, mode: 'off', provider: 'DRUNIX' };
     const attestation = {
       transactionId: result.id,
-      senderHash: `sha256:${createHash('sha256').update(result.from).digest('hex')}`,
-      receiverHash: `sha256:${createHash('sha256').update(result.to).digest('hex')}`,
+      senderHash: hashId(result.from),
+      receiverHash: hashId(result.to),
       amountPaise: Math.round(result.amount * 100),
       verdict: result.verdict,
       tvp: result.agents.tvp.score,
@@ -153,7 +212,11 @@ class DrunixClient {
       createdAt: result.at,
     };
 
-    await this.invoke('TransactionGate:Evaluate', [JSON.stringify(attestation)]);
+    const transient = this.privateEvidenceEnabled && evidence
+      ? { evidence: { deviceHash: hashId(evidence.deviceId), simHash: hashId(evidence.simId), signalsMask: evidence.signalsMask || 'none' } }
+      : null;
+
+    await this.invoke('TransactionGate:Evaluate', [JSON.stringify(attestation)], transient);
     const [decision, audit] = await Promise.all([
       this.queryWithRetry('TransactionGate:ReadDecision', [result.id]),
       this.queryWithRetry('AuditTrail:Read', [result.id]),
@@ -169,13 +232,16 @@ class DrunixClient {
       channel: this.channel, chaincode: this.chaincode,
       transactionId: result.id, verdict: decision.verdict,
       reason: decision.reason, auditId: audit.id, actorOrg: audit.actorOrg,
+      crossBankVelocity: decision.crossBankVelocity || 1,
+      settlementStatus: decision.settlementStatus || null,
+      privateEvidenceStored: !!transient,
       verifiedAt: this.lastVerifiedAt,
     };
   }
 
   async resolveHold(item, verdict, reason) {
     if (!this.enabled) return { verified: false, mode: 'off', provider: 'DRUNIX' };
-    const receiverHash = `sha256:${createHash('sha256').update(item.to).digest('hex')}`;
+    const receiverHash = hashId(item.to);
     const reviewAuditId = `${item.id}:review`;
     const current = await this.queryWithRetry('TransactionGate:ReadDecision', [item.id]);
     if (current.verdict === 'HOLD') {
@@ -198,6 +264,27 @@ class DrunixClient {
       receiverHash, verifiedAt: this.lastVerifiedAt,
     };
   }
+
+  async authorizeSettlement(transactionId, settlementId) {
+    if (!this.enabled) return { verified: false, mode: 'off', settlementStatus: 'LOCAL_BYPASS' };
+    await this.invoke('TransactionGate:AuthorizeSettlement', [transactionId, settlementId]);
+    const { decision, audit } = await this.waitForEvidence(transactionId, `${transactionId}:settle-auth`, 'APPROVE');
+    if (decision.settlementStatus !== 'AUTHORIZED' || decision.settlementId !== settlementId) {
+      throw new LedgerError(`DRUNIX did not confirm settlement authorization for ${transactionId}.`);
+    }
+    this.lastVerifiedAt = new Date().toISOString();
+    this.lastTransactionId = transactionId;
+    return { verified: true, settlementId, settlementStatus: decision.settlementStatus, auditId: audit.id, verifiedAt: this.lastVerifiedAt };
+  }
+
+  async confirmSettlement(transactionId, settlementId, requestId = '') {
+    if (!this.enabled) return { verified: false, mode: 'off', settlementStatus: 'LOCAL_BYPASS' };
+    await this.invoke('TransactionGate:ConfirmSettlement', [transactionId, settlementId, String(requestId || '')]);
+    const { decision, audit } = await this.waitForEvidence(transactionId, `${transactionId}:settle-submit`, 'APPROVE');
+    this.lastVerifiedAt = new Date().toISOString();
+    this.lastTransactionId = transactionId;
+    return { verified: true, settlementId, settlementStatus: decision.settlementStatus, auditId: audit.id, verifiedAt: this.lastVerifiedAt };
+  }
 }
 
-module.exports = { DrunixClient, LedgerError };
+module.exports = { DrunixClient, LedgerError, hashId };

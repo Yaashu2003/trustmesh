@@ -53,3 +53,23 @@ func (c *AuditTrail) Read(ctx contractapi.TransactionContextInterface, id string
 	}
 	return &record, nil
 }
+
+func (c *AuditTrail) List(ctx contractapi.TransactionContextInterface) ([]*AuditRecord, error) {
+	iter, err := ctx.GetStub().GetStateByRange("audit:", "audit:~")
+	if err != nil {
+		return nil, err
+	}
+	defer iter.Close()
+	records := []*AuditRecord{}
+	for iter.HasNext() {
+		item, err := iter.Next()
+		if err != nil {
+			return nil, err
+		}
+		var record AuditRecord
+		if err := json.Unmarshal(item.Value, &record); err == nil {
+			records = append(records, &record)
+		}
+	}
+	return records, nil
+}

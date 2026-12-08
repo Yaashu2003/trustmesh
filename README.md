@@ -103,6 +103,20 @@ Decision records, registry changes, and approved local block records append to i
 
 Every payment screened from the UI/API is submitted to the local DRUNIX test network by default. The Node API computes the three-agent decision, invokes `TransactionGate:Evaluate`, then queries `TransactionGate:ReadDecision` and `AuditTrail:Read`. Only after that readback matches does it record a successful decision in the workbench. Approve/reject actions on held payments invoke `TransactionGate:ResolveHold` and verify the review audit entry. A rejected payee is registered by chaincode. The **DRUNIX ledger** tab lists verified ledger writes. Sender and receiver identifiers are SHA-256 hashed before they are placed on-chain.
 
+### DRUNIX across the model pipeline
+
+DRUNIX is used as a shared policy and evidence layer around the off-chain risk agents; model inference and the interactive graph remain in the Node application. The flow now uses DRUNIX at several stages:
+
+1. **Context before scoring:** the adapter checks the shared fraud registry and reads the sender's pseudonymous on-chain risk profile.
+2. **Enforcement after scoring:** `TransactionGate:Evaluate` recomputes the deterministic maximum/blended-score policy, updates a cross-organization sender velocity profile, and may escalate an otherwise approved transfer to HOLD. It stores the attestation and audit record.
+3. **Analyst review:** `ResolveHold` commits the analyst outcome and adds rejected payees to the shared fraud registry.
+4. **Settlement release:** for UMI DvP only, `AuthorizeSettlement` locks a DRUNIX APPROVE to one settlement ID before the UMI request is sent. After UMI accepts the request, `ConfirmSettlement` records the returned request reference and appends a second audit event. This records submission, not final settlement.
+5. **Private forensic evidence (optional):** when `TRUSTMESH_DRUNIX_PRIVATE_EVIDENCE=on`, only hashes of device/SIM identifiers and a signal mask are passed in the transient map to the `TrustMeshPrivateEvidence` collection. Raw device/SIM identifiers are not written to the ledger.
+
+The **DRUNIX ledger** view exposes the integration capabilities. `GET /api/drunix/state` reads decisions, open holds, registry entries, and audit records from chaincode; it is read-only. DRUNIX's built-in KeyDB transient-data path and StateDB backend provide the network-level storage methods. TrustMesh does not claim it has deployed standalone KeyDB or YugabyteDB services outside the DRUNIX network.
+
+The optional private collection must be included when deploying the chaincode, for example with `-cccg chaincode/trustmesh/collections_config.json`. Keep private evidence disabled unless the test network is configured with that collection.
+
 The network, payments, and identities are synthetic. This is not connected to live bank rails. `TRUSTMESH_DRUNIX_MODE=off` is available for UI-only development; it skips blockchain writes and labels the resulting decisions local-only.
 
 ### Run with a local DRUNIX network

@@ -19,8 +19,11 @@ At startup, `server/data-store.cjs` generates synthetic accounts, merchants, dev
 | Feature context | `server/data-store.cjs` | Loads account profile, recent payment history, device/SIM and neighborhood edges | Agent feature context |
 | Parallel risk analysis | `server/agents/transaction-pattern.cjs`, `behavioral-biometric.cjs`, `graph-network.cjs` | Scores transaction behavior, identity signals and network structure independently | Three scores with reason lists |
 | Policy | `server/agents/orchestrator.cjs` | Applies the maximum-score veto and blended-risk thresholds | `APPROVE`, `HOLD` or `BLOCK` |
+| DRUNIX policy/context | `server/ledger/drunix-client.cjs`, `TransactionGate` | Checks shared registry and account state before scoring; chaincode rechecks policy and cross-org velocity after scoring | Ledger-backed risk context and enforcement |
 | Local response | `server.js`, `data/` | Updates recent decisions, held queue or block journal and audit/registry records | JSON response, updated tabs and graph |
 | Ledger integration | `server/ledger/drunix-client.cjs` + `chaincode/trustmesh/` | Submits each screening and review, then verifies on-chain readback | Transaction gate, fraud registry, and audit entries |
+| Settlement release | `AuthorizeSettlement`, `ConfirmSettlement` | Locks an approved decision to a UMI settlement ID before POST; records UMI request reference after acceptance | Anti-replay lock and settlement audit events |
+| Optional private evidence | DRUNIX transient map + `TrustMeshPrivateEvidence` collection | Stores one-way device/SIM hashes and a signal mask when explicitly enabled | Private forensic evidence; no raw identifiers |
 | UMI settlement gate | `server/ledger/umi-client.cjs` | Screens the SI13 payment before staging `ReqSettle`; explicit submit action only for APPROVE | UMI async request status (not final-settlement proof) |
 
 ### System boundaries
@@ -28,6 +31,8 @@ At startup, `server/data-store.cjs` generates synthetic accounts, merchants, dev
 - The graph UI is an interactive ego-network view around a selected account or merchant, not a fixed overview visualization of every seeded edge at once. Change graph depth to expand its local neighborhood.
 - Local storage adapters are development implementations. The prototype does not start a KeyDB or YugabyteDB server, gRPC inference service, ONNX model host or Kubernetes cluster.
 - The app does not access bank UPI rails. Synthetic identities and payments are for demonstration; approvals in this prototype are not real settlements.
+- DRUNIX does not run the machine learning or build the browser knowledge graph. It supplies shared policy enforcement, cross-org account velocity, registry state, immutable decision/review records, and optional private evidence around the off-chain model.
+- The optional private collection must be deployed with `chaincode/trustmesh/collections_config.json`; private evidence is disabled by default.
 - For screenshot-based walkthroughs of an APPROVE, HOLD and BLOCK case, see the [example runs](docs/EXAMPLE_RUNS.md) and the visual captures embedded in the [README](README.md#example-runs).
 
 ## Components
