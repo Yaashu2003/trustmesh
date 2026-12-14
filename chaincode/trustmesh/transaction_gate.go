@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	privateEvidenceCollection = "TrustMeshPrivateEvidence"
+	privateEvidenceCollection  = "TrustMeshPrivateEvidence"
 	crossBankVelocityWindowSec = int64(120)
 	crossBankVelocityHoldLimit = 4
 )
@@ -36,17 +36,17 @@ func (c *TransactionGate) Evaluate(ctx contractapi.TransactionContextInterface, 
 		}
 	}
 	for _, accountHash := range []string{a.SenderHash, a.ReceiverHash} {
-		blocked, err := ctx.GetStub().GetState("registry:" + accountHash)
+		blocked, err := (&FraudRegistry{}).Check(ctx, accountHash)
 		if err != nil {
 			return nil, fmt.Errorf("read FraudRegistry: %w", err)
 		}
 		if blocked != nil {
 			a.Verdict = "BLOCK"
-			a.Reason = "Shared FraudRegistry pre-check"
+			a.Reason = "Active time-limited policy mandate"
 			break
 		}
 	}
-	if a.Reason != "Shared FraudRegistry pre-check" {
+	if a.Reason != "Active time-limited policy mandate" {
 		maximum := math.Max(a.TVP, math.Max(a.Behavior, a.Graph))
 		mean := (a.TVP + a.Behavior + a.Graph) / 3
 		blended := 0.6*maximum + 0.4*mean
@@ -95,11 +95,6 @@ func (c *TransactionGate) Evaluate(ctx contractapi.TransactionContextInterface, 
 		return nil, err
 	}
 
-	if a.Verdict == "BLOCK" && a.Reason != "Shared FraudRegistry pre-check" {
-		if err := (&FraudRegistry{}).Register(ctx, a.ReceiverHash, a.Reason); err != nil {
-			return nil, fmt.Errorf("register blocked receiver: %w", err)
-		}
-	}
 	encoded, err := json.Marshal(a)
 	if err != nil {
 		return nil, err
@@ -187,7 +182,6 @@ func (c *TransactionGate) persistTransientEvidence(ctx contractapi.TransactionCo
 }
 
 // ResolveHold records an analyst's final decision for a previously held payment.
-// A rejection also adds the payee's pseudonymous hash to the shared fraud registry.
 func (c *TransactionGate) ResolveHold(ctx contractapi.TransactionContextInterface, transactionID, verdict, reason string) (*RiskAttestation, error) {
 	if transactionID == "" || reason == "" {
 		return nil, fmt.Errorf("transaction id and review reason are required")
@@ -214,11 +208,6 @@ func (c *TransactionGate) ResolveHold(ctx contractapi.TransactionContextInterfac
 	encoded, err := json.Marshal(attestation)
 	if err != nil {
 		return nil, err
-	}
-	if verdict == "BLOCK" {
-		if err := (&FraudRegistry{}).Register(ctx, attestation.ReceiverHash, reason); err != nil {
-			return nil, fmt.Errorf("register rejected payee: %w", err)
-		}
 	}
 	if err := ctx.GetStub().PutState("payment:"+transactionID, encoded); err != nil {
 		return nil, fmt.Errorf("update payment decision: %w", err)

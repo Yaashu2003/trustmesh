@@ -6,7 +6,7 @@ TrustMesh is a synthetic UPI pre-settlement fraud-screening prototype. It is not
 
 ![TrustMesh technical architecture diagram showing the browser workbench, Node API, synthetic graph store, three risk agents, DRUNIX transaction gate and audit readback, plus the UMI approve-only settlement gate](docs/images/trustmesh-technical-architecture.svg)
 
-The regular browser request path includes DRUNIX. The API enriches requests with synthetic account and relationship context, runs all three scoring agents, applies policy, invokes the DRUNIX `TransactionGate`, and reads the committed decision and `AuditTrail` back before returning a successful result. Analyst review actions are committed and verified too. GitHub Actions provides a separate clean-network smoke run.
+The request path has a local fast path and a consortium escalation path. Routine clean UPI requests are scored locally and do not wait for a ledger call. Cross-rail exits, tainted accounts, role flags, active attestations, and stale intelligence escalate to DRUNIX when enabled. When required intelligence is unavailable, the gate asks for step-up or holds the payment. Only settled payments enter the committed provenance graph.
 
 At startup, `server/data-store.cjs` generates synthetic accounts, merchants, devices, SIM identities and payment history, then prepares indexes used by neighborhood graph queries, search and account profiles. `GET /api/graph` returns the focused nodes, payment edges and identity links for the UI. The graph agent evaluates network patterns from the same underlying synthetic data. A graph is therefore available as soon as the UI/API finish loading; screening a transaction adds a new relationship and recent risk evidence.
 
@@ -18,10 +18,12 @@ At startup, `server/data-store.cjs` generates synthetic accounts, merchants, dev
 | API boundary | `POST /api/transactions/analyze` in `server.js` | Validates the body and resolves the sender/payee against seeded entities | Normalized synthetic transaction |
 | Feature context | `server/data-store.cjs` | Loads account profile, recent payment history, device/SIM and neighborhood edges | Agent feature context |
 | Parallel risk analysis | `server/agents/transaction-pattern.cjs`, `behavioral-biometric.cjs`, `graph-network.cjs` | Scores transaction behavior, identity signals and network structure independently | Three scores with reason lists |
-| Policy | `server/agents/orchestrator.cjs` | Applies the maximum-score veto and blended-risk thresholds | `APPROVE`, `HOLD` or `BLOCK` |
-| DRUNIX policy/context | `server/ledger/drunix-client.cjs`, `TransactionGate` | Checks shared registry and account state before scoring; chaincode rechecks policy and cross-org velocity after scoring | Ledger-backed risk context and enforcement |
+| Policy | `server/agents/orchestrator.cjs`, `policy-orchestrator.cjs` | Applies local risk thresholds; hard blocks require a verified active attestation or a local policy mandate | `APPROVE`, `STEP_UP`, `HOLD` or `BLOCK` |
+| Fast path | `server.js`, `server/storage/keydb.cjs`, `server/graph/graphprint.cjs` | Uses cached local features for routine UPI payments; avoids graph expansion and DRUNIX calls | Local decision and path label |
+| Fund-flow provenance | `server/events/`, `event-store.cjs`, `adjacency-index.cjs`, `taint/` | Stores settled tokenized edges, time-window views, proportional taint and bounded trails | Paise-accurate risk-accounting trail |
+| DRUNIX governance | `risk_attestation.go`, `consortium-consumer.cjs`, `drunix-client.cjs` | Publishes/disputes/clears expiring attestations and applies event checkpoints into persistent KeyDB entries | Verified consortium alerts and freshness |
 | Local response | `server.js`, `data/` | Updates recent decisions, held queue or block journal and audit/registry records | JSON response, updated tabs and graph |
-| Ledger integration | `server/ledger/drunix-client.cjs` + `chaincode/trustmesh/` | Submits each screening and review, then verifies on-chain readback | Transaction gate, fraud registry, and audit entries |
+| Ledger integration | `server/ledger/drunix-client.cjs` + `chaincode/trustmesh/` | Commits escalated screenings and verifies decision readback; also supports attestation lifecycle queries | Transaction gate, attestation events and audit entries |
 | Settlement release | `AuthorizeSettlement`, `ConfirmSettlement` | Locks an approved decision to a UMI settlement ID before POST; records UMI request reference after acceptance | Anti-replay lock and settlement audit events |
 | Optional private evidence | DRUNIX transient map + `TrustMeshPrivateEvidence` collection | Stores one-way device/SIM hashes and a signal mask when explicitly enabled | Private forensic evidence; no raw identifiers |
 | UMI settlement gate | `server/ledger/umi-client.cjs` | Screens the SI13 payment before staging `ReqSettle`; explicit submit action only for APPROVE | UMI async request status (not final-settlement proof) |
@@ -45,9 +47,9 @@ At startup, `server/data-store.cjs` generates synthetic accounts, merchants, dev
 | Transaction-pattern agent (TVP) | `server/agents/transaction-pattern.cjs` | Scores amount vs account average, recent outgoing velocity and unusual payment hour. |
 | Behavioral agent | `server/agents/behavioral-biometric.cjs` | Scores new device/SIM, impossible travel, scripted interaction and device sharing. |
 | Graph/network agent | `server/agents/graph-network.cjs` | Evaluates payment cycles, fan-in, pass-through behavior, shared-device links and two-hop risk propagation over the entity graph. |
-| Decision orchestrator | `server/agents/orchestrator.cjs` | Blends the three scores. Any maximum score above 0.85 vetoes to `BLOCK`; otherwise blended risk above 0.60 becomes `HOLD`; remaining payments are `APPROVE`. |
+| Decision orchestrator | `server/agents/orchestrator.cjs`, `policy-orchestrator.cjs` | Blends three local scores; elevated unverified risk holds or steps up. A hard block requires a verified active attestation or policy mandate. |
 | Local storage adapters | `server/storage/` and `data/` | In-memory KeyDB-like profile and graph adapters support the prototype. Local decisions, reviews and audit/registry records persist under `data/` (ignored by Git). These are not deployed KeyDB/YugabyteDB services. |
-| Ledger contracts | `chaincode/trustmesh/*.go` | Go chaincode defines `TransactionGate`, `FraudRegistry`, and `AuditTrail`. `Evaluate` checks score ranges and deterministic policy, checks the registry, prevents duplicate transaction IDs, and writes the decision and audit record to ledger state. |
+| Ledger contracts | `chaincode/trustmesh/*.go` | Go chaincode defines `TransactionGate`, `FraudRegistry`, `AuditTrail`, and `ConsortiumRiskAttestationContract`. Attestation status uses Fabric transaction timestamps, expiry, and root-case state. |
 | DRUNIX network integration | `server/ledger/`, `drunix-platform/` fork + GitHub Actions workflow | The Node adapter invokes chaincode and queries committed state; workflow runs provide a clean temporary network. No real payments move. |
 
 ## Knowledge graph
@@ -59,12 +61,18 @@ The graph is an entity relationship view, not a standard chart. Nodes represent 
 1. The frontend posts a payment and optional risk signals to `POST /api/transactions/analyze`.
 2. The backend constructs a synthetic transaction and runs TVP, behavioral and graph agents.
 3. The orchestrator returns `APPROVE`, `HOLD` or `BLOCK` with scores and explanations.
-4. The workbench displays the result. `HOLD` goes to analyst review; approval commits the prototype decision, while rejection blocks and adds the payee to the local registry.
-5. The Node adapter submits a privacy-preserving attestation with account hashes and scores to `TransactionGate:Evaluate`, then queries `TransactionGate:ReadDecision` and `AuditTrail:Read`. The API only reports success after matching readback. Review invokes `TransactionGate:ResolveHold` and verifies the separate review audit entry.
+4. `APPROVE` adds a settled edge and updates local graph/taint state; `HOLD` and `STEP_UP` do not become fund-flow edges. `BLOCK` adds only a short-lived local flag.
+5. Escalated cases submit pseudonymous decision evidence to DRUNIX and verify readback. Governance events are polled idempotently into persistent KeyDB alerts; root resolution updates matching alert views.
+
+## Fund-flow and governance boundary
+
+Internal amounts use integer paise. Account values crossing a bank boundary use HMAC token handles; a 32-byte `TRUSTMESH_HMAC_KEY` is required unless `TRUSTMESH_ALLOW_DEV_KEY=1` enables a noisy, ephemeral development key. Rotation retains the previous token key only during its overlap window.
+
+The taint ledger distributes suspect value proportionally across available balance and records parent credit references. It is a risk-accounting model. A reversal removes tracked residual lots and reports consumed deficits; it does not establish legal ownership of individual rupees. IMPS and NEFT are simulation rails, and UMI is a sandbox preflight adapter.
 
 ## Run locally
 
-Requirements: Node.js 20 or newer. DRUNIX screening-ledger mode also needs Docker, Go, and a deployed DRUNIX test network; UMI settlement gating additionally needs `TRUSTMESH_UMI_MODE=required` and an explicit `UMI_RISK_PARTY_MAP`. Set `TRUSTMESH_DRUNIX_MODE=off` when the host cannot reach a DRUNIX peer; UMI mode remains independently configured.
+Requirements: Node.js 20 or newer and either `TRUSTMESH_HMAC_KEY` (at least 32 bytes) or `TRUSTMESH_ALLOW_DEV_KEY=1`. DRUNIX escalation needs Docker, Go, and a deployed test network; UMI preflight needs `TRUSTMESH_UMI_MODE=required` and an explicit `UMI_RISK_PARTY_MAP`. Routine clean UPI does not require a DRUNIX call. With DRUNIX disabled, escalated flows fail closed.
 
 ```powershell
 npm start

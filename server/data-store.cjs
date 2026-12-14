@@ -47,8 +47,8 @@ class TrustMeshStore {
     for (const id of [a, b]) { if (!this.linksByNode.has(id)) this.linksByNode.set(id, []); this.linksByNode.get(id).push(edge); }
     return edge;
   }
-  addPayment({ id, from, to, amount, t = this.now, truth = 'legit', pattern = null, hour = 12, deviceId, simId, jumpKm = 0, jumpMin = 60, bot = 0, verdict = null }) {
-    const edge = { id: id || `tx_${String(this.nextTransaction++).padStart(8, '0')}`, a: from, b: to, amt: Math.round(amount), t, truth, pattern, hour, dev: deviceId, sim: simId, jumpKm, jumpMin, bot, v: verdict || 'APPROVE', ghost: false };
+  addPayment({ id, from, to, amount, t = this.now, truth = 'legit', pattern = null, hour = 12, deviceId, simId, jumpKm = 0, jumpMin = 60, bot = 0, verdict = null, rail = 'UPI' }) {
+    const edge = { id: id || `tx_${String(this.nextTransaction++).padStart(8, '0')}`, a: from, b: to, amt: Math.round(amount), t, truth, pattern, hour, dev: deviceId, sim: simId, jumpKm, jumpMin, bot, v: verdict || 'APPROVE', rail, ghost: false };
     this.transactions.push(edge);
     this.transactionById.set(edge.id, edge);
     for (const nodeId of [from, to]) { if (!this.incident.has(nodeId)) this.incident.set(nodeId, []); this.incident.get(nodeId).push(edge); }

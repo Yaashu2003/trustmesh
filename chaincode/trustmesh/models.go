@@ -27,16 +27,16 @@ type AuditRecord struct {
 	CreatedAt     string          `json:"createdAt"`
 }
 
-// AccountRiskProfile tracks cross-bank activity for a pseudonymous SHA-256 account hash on DRUNIX StateDB.
+// AccountRiskProfile tracks cross-bank activity for a consortium HMAC token on DRUNIX StateDB.
 type AccountRiskProfile struct {
-	AccountHash       string   `json:"accountHash"`
-	TotalScreened     int      `json:"totalScreened"`
-	TotalFlagged      int      `json:"totalFlagged"`
-	RecentTimestamps  []int64  `json:"recentTimestamps"`
-	LastOrg           string   `json:"lastOrg"`
-	LastVerdict       string   `json:"lastVerdict"`
-	LastAmountPaise   int64    `json:"lastAmountPaise"`
-	UpdatedAt         string   `json:"updatedAt"`
+	AccountHash      string  `json:"accountHash"`
+	TotalScreened    int     `json:"totalScreened"`
+	TotalFlagged     int     `json:"totalFlagged"`
+	RecentTimestamps []int64 `json:"recentTimestamps"`
+	LastOrg          string  `json:"lastOrg"`
+	LastVerdict      string  `json:"lastVerdict"`
+	LastAmountPaise  int64   `json:"lastAmountPaise"`
+	UpdatedAt        string  `json:"updatedAt"`
 }
 
 // PrivateEvidence stores confidential device/SIM forensics in DRUNIX's KeyDB-backed Private Data Collection.

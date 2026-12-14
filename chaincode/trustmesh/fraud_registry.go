@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/hyperledger/fabric-contract-api-go/v2/contractapi"
 )
@@ -14,6 +15,8 @@ type RegistryEntry struct {
 	Reason      string `json:"reason"`
 	ReporterOrg string `json:"reporterOrg"`
 	CreatedAt   string `json:"createdAt"`
+	ExpiresAt   string `json:"expiresAt,omitempty"`
+	Status      string `json:"status,omitempty"`
 }
 
 func (c *FraudRegistry) Register(ctx contractapi.TransactionContextInterface, accountHash, reason string) error {
@@ -31,6 +34,7 @@ func (c *FraudRegistry) Register(ctx contractapi.TransactionContextInterface, ac
 	entry := RegistryEntry{
 		AccountHash: accountHash, Reason: reason, ReporterOrg: reporterOrg,
 		CreatedAt: txTime.AsTime().UTC().Format("2006-01-02T15:04:05.999999999Z07:00"),
+		ExpiresAt: txTime.AsTime().UTC().Add(7 * 24 * time.Hour).Format(time.RFC3339Nano), Status: "ACTIVE",
 	}
 	encoded, err := json.Marshal(entry)
 	if err != nil {
@@ -50,6 +54,14 @@ func (c *FraudRegistry) Check(ctx contractapi.TransactionContextInterface, accou
 	var entry RegistryEntry
 	if err := json.Unmarshal(raw, &entry); err != nil {
 		return nil, err
+	}
+	txTime, err := ctx.GetStub().GetTxTimestamp()
+	if err != nil {
+		return nil, err
+	}
+	expires, parseErr := time.Parse(time.RFC3339Nano, entry.ExpiresAt)
+	if entry.Status != "ACTIVE" || parseErr != nil || !txTime.AsTime().Before(expires) {
+		return nil, nil
 	}
 	return &entry, nil
 }

@@ -5,7 +5,10 @@
   "description": "TrustMesh pre-settlement UPI fraud screening prototype",
   "scripts": {
     "start": "node server.js",
-    "start:dev": "node --watch server.js"
+    "start:dev": "node --watch server.js",
+    "test": "node --test tests/*.test.js",
+    "benchmark:fastpath": "node scripts/benchmark_fastpath.cjs",
+    "evaluate:holdout": "node scripts/evaluate_holdout.cjs"
   },
   "engines": {
     "node": ">=20"

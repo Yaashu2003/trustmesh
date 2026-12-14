@@ -4,7 +4,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const path = require('node:path');
 const fs = require('node:fs');
-const { createHash } = require('node:crypto');
+const { tokenizeEntity } = require('../identity/tokenizer.cjs');
 
 const execFileAsync = promisify(execFile);
 const ROOT = path.resolve(__dirname, '../..');
@@ -23,7 +23,7 @@ function shellQuote(value) {
 }
 
 function hashId(value) {
-  return `sha256:${createHash('sha256').update(String(value || '')).digest('hex')}`;
+  return tokenizeEntity(value);
 }
 
 class DrunixClient {
@@ -195,6 +195,18 @@ class DrunixClient {
     if (!this.enabled) return [];
     return (await this.query('AuditTrail:List', [], { allowEmpty: true })) || [];
   }
+
+  async health() {
+    if (!this.enabled) return { healthy: false, mode: this.mode, reason: 'DRUNIX is disabled' };
+    try { await this.query('FraudRegistry:List', [], { allowEmpty: true }); return { healthy: true, mode: this.mode, checkedAt: new Date().toISOString() }; }
+    catch (error) { return { healthy: false, mode: this.mode, reason: error.message }; }
+  }
+  async publishAttestation(attestation) { if (!this.enabled) return { verified:false,mode:this.mode }; await this.invoke('RiskAttestation:PublishAttestation',[JSON.stringify(attestation)]); return { verified:true,attestationId:attestation.attestationId }; }
+  async disputeAttestation(attestationId,note='') { if (!this.enabled) return { verified:false,mode:this.mode }; await this.invoke('RiskAttestation:DisputeAttestation',[attestationId,note]); return { verified:true,attestationId }; }
+  async resolveAttestation(rootEventId,outcome,note='') { if (!this.enabled) return { verified:false,mode:this.mode }; await this.invoke('RiskAttestation:ResolveAttestation',[rootEventId,outcome,note]); return { verified:true,rootEventId,outcome }; }
+  async getAttestation(id) { if (!this.enabled) return null; return this.query('RiskAttestation:GetAttestation',[id],{allowEmpty:true}); }
+  async listAttestations(token='') { if (!this.enabled) return []; return (await this.query('RiskAttestation:ListByToken',[token],{allowEmpty:true}))||[]; }
+  async listAttestationEventsSince(checkpoint='',limit=100) { if (!this.enabled) return []; return (await this.query('RiskAttestation:ListEventsSince',[checkpoint,String(limit)],{allowEmpty:true}))||[]; }
 
   async commitDecision(result, evidence = null) {
     if (!this.enabled) return { verified: false, mode: 'off', provider: 'DRUNIX' };

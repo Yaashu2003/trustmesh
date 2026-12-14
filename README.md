@@ -1,6 +1,6 @@
 # TrustMesh
 
-TrustMesh is a working local prototype for pre-settlement UPI fraud screening. It combines a synthetic four-bank payment network, three risk agents, an orchestration policy, an interactive entity knowledge graph, analyst review, a fraud registry, and a hash-linked local audit/block journal.
+TrustMesh is a local prototype for pre-settlement payment-risk screening and cross-bank fund-flow provenance. It combines a synthetic four-bank network, explainable risk agents, a fast local path, time-limited pseudonymous attestations, proportional taint accounting, analyst review, and a hash-linked audit journal.
 
 This README contains real screenshots from three runs of the working website. For the full walkthrough, see [Example runs](docs/EXAMPLE_RUNS.md); for the technical pipeline diagram and component design, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -8,11 +8,16 @@ This README contains real screenshots from three runs of the working website. Fo
 
 Requires Node.js 20 or newer. The prototype uses only Node's built-in modules.
 
+Configure a token key before starting. For local-only development, the app can create a temporary key (tokens change after restart):
+
 ```powershell
+$env:TRUSTMESH_ALLOW_DEV_KEY = '1'
 npm start
 ```
 
-Open [http://127.0.0.1:4173](http://127.0.0.1:4173). By default the server generates 300,000 synthetic transactions at startup. Set `TRUSTMESH_TRANSACTIONS` to a value from 1,000 through 500,000 to change the size, and `PORT` to change the local port. The default ledger mode is `required`: a decision is complete only after DRUNIX commits it and the API reads the decision and audit record back. Start the DRUNIX test network first (see [Run with a local DRUNIX network](#run-with-a-local-drunix-network)).
+For a stable deployment, set `TRUSTMESH_HMAC_KEY` to at least 32 random bytes and optionally `TRUSTMESH_KEY_ID`. The server refuses startup without one of these key configurations.
+
+Open [http://127.0.0.1:4173](http://127.0.0.1:4173). By default the server generates 300,000 synthetic transactions. Set `TRUSTMESH_TRANSACTIONS` (1,000–500,000) and `PORT` to adjust the local run. Clean UPI payments use the local fast path; cross-rail exits and flows with taint, roles, active attestations, or stale intelligence escalate to DRUNIX when enabled. Set `TRUSTMESH_DRUNIX_MODE=off` for local-only development; escalated cases then fail closed.
 
 ## Workbench
 
@@ -21,6 +26,8 @@ Open [http://127.0.0.1:4173](http://127.0.0.1:4173). By default the server gener
 - Explore the knowledge graph: directed payment edges, shared-device/SIM identity links, account/merchant/device/SIM nodes, and entity inspection.
 - Review held payments. Analyst approval commits them; rejection adds the payee to the fraud registry.
 - Inspect recent decisions, review queue, registry, and the tamper-evident audit trail.
+- Follow settled transfers in Money trail and inspect ACTIVE, DISPUTED, CLEARED, and EXPIRED attestations.
+- Choose UPI, simulated IMPS, or simulated NEFT for screening. UMI remains a separate sandbox preflight.
 
 ## Try these sample payments
 
@@ -79,7 +86,9 @@ See [Example runs](docs/EXAMPLE_RUNS.md) for the complete click-by-click explana
 - `server/agents/transaction-pattern.cjs` — amount, velocity, and time-of-day scoring.
 - `server/agents/behavioral-biometric.cjs` — device, SIM, location-velocity, and device-sharing scoring.
 - `server/agents/graph-network.cjs` — cross-bank cycle/fan-in analysis and two-hop message passing.
-- `server/agents/orchestrator.cjs` — deterministic 0.85 veto and 0.60 hold policy.
+- `server/agents/orchestrator.cjs` and `policy-orchestrator.cjs` — local score blending, step-up, and consortium escalation policy.
+- `server/events/`, `server/storage/event-store.cjs`, `server/taint/`, `server/graph/` — canonical event lifecycle, bounded adjacency, proportional taint, trail stitching, and GraphPrint metrics.
+- `chaincode/trustmesh/risk_attestation.go` and `server/ledger/consortium-consumer.cjs` — expiring dispute/clear lifecycle and checkpointed cache updates.
 - `server/storage/` — KeyDB-like profile cache and Yugabyte-style graph development adapters.
 - `api/agent.proto` — gRPC inference boundary contract.
 - `chaincode/trustmesh/` — Go chaincode contracts for transaction gate, fraud registry, and audit trail.
@@ -88,10 +97,12 @@ See [Example runs](docs/EXAMPLE_RUNS.md) for the complete click-by-click explana
 
 ## API
 
-- `GET /api/health`, `/api/overview`, `/api/graph`, `/api/search?q=...`
+- `GET /api/health`, `/api/overview`, `/api/graph`, `/api/search?q=...`, `/api/consumer/status`
 - `GET /api/umi/status`, `/api/umi/health`, `/api/umi/pending`, `/api/umi/records`
 - `GET /api/entities/:id`, `/api/transactions`, `/api/reviews`, `/api/registry`, `/api/audit`, `/api/blocks`
-- `POST /api/transactions/analyze` — run the three agents and orchestrator, then record approve/block/hold outcome.
+- `POST /api/transactions/analyze` — run the local gate and include `path: FAST | CONSORTIUM` in the result.
+- `POST /api/events/settle`, `POST /api/events/reverse`, `GET /api/trail?root=...`, `GET /api/taint/:token`
+- `POST /api/attestations`, `POST /api/attestations/:id/dispute`, `POST /api/attestations/:rootId/resolve`, `GET /api/attestations`
 - `POST /api/umi/preflight` — screen a UMI ReqSettle request and stage only an APPROVE.
 - `POST /api/umi/submit` — explicitly submit an approved staged request to UMI ReqSettle.
 - `POST /api/reviews/:id` — approve a held item and commit it.
@@ -159,3 +170,26 @@ For a deployment that only has the UMI sandbox and not a reachable local DRUNIX 
 The runner is temporary and tears down the network after the run. These are real ledger writes in an isolated DRUNIX test network, not real UPI transfers. Standard GitHub-hosted runners are free for public repositories; the workflow doesn't use Docker Desktop subscriptions or paid services. See [GitHub Actions billing](https://docs.github.com/en/actions/concepts/billing-and-usage).
 
 The workflow passed on 2026-11-19: familiar purchase `APPROVE`, new-device/SIM `HOLD`, and mule-ring `BLOCK` were each confirmed from both payment state and `AuditTrail`. See the [successful run](https://github.com/Yaashu2003/drunix/actions/runs/44453878225) and the [architecture guide](ARCHITECTURE.md) for transaction IDs.
+
+## Thesis
+
+Real-time payment rails settle in seconds, while recovery coordination takes hours. Each bank sees one leg of a laundering flow, and shared registries identify suspicious accounts without showing how tainted value moves onward. TrustMesh adds a privacy-preserving provenance layer: banks retain identities, balances, and histories locally, while time-limited attestations share pseudonymous tokens, tainted amounts, root cases, and hop information. A downstream bank can step up an account with an account-takeover signal and hold an exit when a verified, active mandate applies.
+
+Three commitments guide this prototype: routine clean UPI payments use a local fast path; alerts have an expiry and can be disputed or cleared with their root case; and proportional taint is presented as risk accounting rather than proof of the identity of specific rupees. A missing cache or unavailable ledger does not count as a clean signal.
+
+## Limitations
+
+- A 95% fast-path share is a target, not a measured result. `npm run benchmark:fastpath` reports the supplied mix and its measurements; it does not tune toward a target.
+- IMPS and NEFT are simulated. UMI is a sandbox preflight and operator submission flow, not live settlement switching.
+- Proportional taint is a risk-accounting model, not legal tracing of specific rupees.
+- DPIP integration is a mock adapter boundary. No national API is connected.
+- KeyDB and YugabyteDB remain in-memory/local development adapters. The SQL file documents an event table shape; it is not an active database connection.
+- The offline GraphPrint script is a lightweight stand-in for a Spark GraphFrames batch job, not a distributed graph engine.
+- Validate current RBIH/DPIP/I4C descriptions with primary sources before external submission.
+
+## Added API routes
+
+- `POST /api/events/settle`, `POST /api/events/reverse`
+- `GET /api/trail?root=...`, `GET /api/taint/:token`
+- `POST /api/attestations`, `POST /api/attestations/:id/dispute`, `POST /api/attestations/:rootId/resolve`, `GET /api/attestations`
+- `GET /api/consumer/status`
