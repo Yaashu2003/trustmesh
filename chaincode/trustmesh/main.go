@@ -7,7 +7,7 @@ import (
 )
 
 func main() {
-	cc, err := contractapi.NewChaincode(&TransactionGate{}, &FraudRegistry{}, &AuditTrail{}, &ModelGovernance{})
+	cc, err := contractapi.NewChaincode(&TransactionGate{}, &FraudRegistry{}, &AuditTrail{}, &ModelGovernance{}, &RiskAttestation{})
 	if err != nil {
 		log.Fatalf("create TrustMesh chaincode: %v", err)
 	}

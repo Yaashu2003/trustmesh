@@ -4,7 +4,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const path = require('node:path');
 const fs = require('node:fs');
-const { createHash } = require('node:crypto');
+const { tokenizeEntity } = require('../identity/tokenizer.cjs');
 
 const execFileAsync = promisify(execFile);
 const ROOT = path.resolve(__dirname, '../..');
@@ -137,10 +137,23 @@ class DrunixClient {
     throw new LedgerError(`DRUNIX commit evidence for ${transactionId} was not confirmed: ${lastError?.message || 'readback mismatch'}`, lastError);
   }
 
+  async health() {
+    if (!this.enabled) return { healthy: false, mode: this.mode, reason: 'DRUNIX is disabled' };
+    try { await this.query('FraudRegistry:List', []); return { healthy: true, mode: this.mode, checkedAt: new Date().toISOString() }; }
+    catch (error) { return { healthy: false, mode: this.mode, reason: error.message }; }
+  }
+
+  async publishAttestation(attestation) { if (!this.enabled) return { verified:false,mode:this.mode }; await this.invoke('RiskAttestation:PublishAttestation',[JSON.stringify(attestation)]); return { verified:true,attestationId:attestation.attestationId }; }
+  async disputeAttestation(attestationId,note='') { if (!this.enabled) return { verified:false,mode:this.mode }; await this.invoke('RiskAttestation:DisputeAttestation',[attestationId,note]); return { verified:true,attestationId }; }
+  async resolveAttestation(rootEventId,outcome,note='') { if (!this.enabled) return { verified:false,mode:this.mode }; await this.invoke('RiskAttestation:ResolveAttestation',[rootEventId,outcome,note]); return { verified:true,rootEventId,outcome }; }
+  async getAttestation(id) { if (!this.enabled) return null; return this.query('RiskAttestation:GetAttestation',[id]); }
+  async listAttestations(token='') { if (!this.enabled) return []; return (await this.query('RiskAttestation:ListByToken',[token]))||[]; }
+  async listAttestationEventsSince(checkpoint='',limit=100) { if (!this.enabled) return []; return (await this.query('RiskAttestation:ListEventsSince',[checkpoint,String(limit)]))||[]; }
+
   async commitDecision(result) {
     if (!this.enabled) return { verified: false, mode: 'off', provider: 'DRUNIX' };
-    const senderHash = result.senderHash || `sha256:${createHash('sha256').update(result.from).digest('hex')}`;
-    const receiverHash = result.receiverHash || `sha256:${createHash('sha256').update(result.to).digest('hex')}`;
+    const senderHash = result.senderHash || tokenizeEntity(result.from);
+    const receiverHash = result.receiverHash || tokenizeEntity(result.to);
     const attestation = {
       transactionId: result.id,
       senderHash,
@@ -198,7 +211,7 @@ class DrunixClient {
 
   async resolveHold(item, verdict, reason) {
     if (!this.enabled) return { verified: false, mode: 'off', provider: 'DRUNIX' };
-    const receiverHash = `sha256:${createHash('sha256').update(item.to).digest('hex')}`;
+    const receiverHash = tokenizeEntity(item.to);
     const reviewAuditId = `${item.id}:review`;
     const current = await this.queryWithRetry('TransactionGate:ReadDecision', [item.id]);
     if (current.verdict === 'HOLD') {

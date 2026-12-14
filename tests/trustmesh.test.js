@@ -11,6 +11,7 @@ const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trustmesh-test-'));
 process.env.TRUSTMESH_DATA_DIR = tempDataDir;
 process.env.TRUSTMESH_TRANSACTIONS = '5000';
 process.env.TRUSTMESH_DRUNIX_MODE = 'off';
+process.env.TRUSTMESH_ALLOW_DEV_KEY = '1';
 process.env.TRUSTMESH_UMI_MODE = 'required';
 process.env.UMI_RISK_PARTY_MAP = JSON.stringify({
   'org2@wcbdc.in': 'acc_000001',

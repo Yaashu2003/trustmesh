@@ -15,6 +15,16 @@ const { DrunixClient } = require('./server/ledger/drunix-client.cjs');
 const { UmiClient } = require('./server/ledger/umi-client.cjs');
 const { EbmChallenger } = require('./server/ml/ebm-challenger.cjs');
 const { LayaClient } = require('./server/ml/laya-client.cjs');
+const { EventStore } = require('./server/storage/event-store.cjs');
+const { AdjacencyIndex } = require('./server/storage/adjacency-index.cjs');
+const { TaintLedger } = require('./server/taint/taint-ledger.cjs');
+const { GraphPrint } = require('./server/graph/graphprint.cjs');
+const { gateFor, enforce } = require('./server/rails/gates.cjs');
+const { escalationNeeded } = require('./server/agents/policy-orchestrator.cjs');
+const { tokenizeEntity } = require('./server/identity/tokenizer.cjs');
+const { ConsortiumConsumer } = require('./server/ledger/consortium-consumer.cjs');
+const { reconstructTrail, stitchTrail } = require('./server/taint/trail.cjs');
+const { DpipAdapter } = require('./server/adapters/dpip-adapter.cjs');
 const { DriftMonitor } = require('./server/governance/drift-monitor.cjs');
 const { runDriftSimulation } = require('./server/governance/drift-simulator.cjs');
 const { buildDeterministicBrief, maybePolishBriefWithLlm } = require('./server/governance/analyst-brief.cjs');
@@ -39,6 +49,13 @@ const umi = new UmiClient();
 const ebmChallenger = new EbmChallenger();
 const layaClient = new LayaClient();
 const driftMonitor = new DriftMonitor();
+const eventStore = new EventStore({ file: path.join(DATA, 'events.jsonl') });
+const adjacencyIndex = new AdjacencyIndex();
+const taintLedger = new TaintLedger();
+const graphPrint = new GraphPrint({ eventStore, keydb: profileCache });
+const consortiumConsumer = new ConsortiumConsumer({ drunix, keydb: profileCache, eventStore });
+const dpip = new DpipAdapter();
+const localFlags = new Map();
 
 const auditPath = path.join(DATA, 'audit.jsonl');
 const registryPath = path.join(DATA, 'registry.jsonl');
@@ -259,7 +276,8 @@ async function screen(input, { maxAmount = 10000000 } = {}) {
     };
   }
 
-  const knownFlag = store.registry.has(sender.id) || store.registry.has(receiver.id);
+  const localFlag = id => { const f = localFlags.get(id); if (!f) return false; if (f.expiresAt <= Date.now()) { localFlags.delete(id); return false; } return f.status === 'ACTIVE'; };
+  const knownFlag = store.registry.has(sender.id) || store.registry.has(receiver.id) || localFlag(sender.id) || localFlag(receiver.id);
   const decision = orchestrate({ tvp: knownFlag ? 1 : tvp.score, behavior: behavior.score, graph: graphResult.score });
   const verdict = decision.verdict;
 
@@ -312,6 +330,7 @@ async function screen(input, { maxAmount = 10000000 } = {}) {
     fromLabel: sender.label,
     toLabel: receiver.label,
     amount: amountRupees,
+    rail: String(input.rail || 'UPI').toUpperCase(),
     remark,
     signals: { newDevice: !!input.newDevice, newSim: !!input.newSim, impossibleTravel: !!input.impossibleTravel, scriptedInput: !!input.scriptedInput },
     verdict,
@@ -359,10 +378,14 @@ function recordScreening(result) {
     previousHash = block.hash;
     persist(blockPath, block);
     result.block = block;
+    const src = tokenizeEntity(result.from), dst = tokenizeEntity(result.to);
+    const event = eventStore.append({ eventId: `${result.id}:settled`, transactionId: result.id, institutionId: sender?.bank || 'LOCAL', rail: result.rail || 'UPI', sourceAccount: src, destinationAccount: dst, amountPaise: Math.round(result.amount * 100), eventTimestamp: Date.parse(result.at), ledgerSeq: eventStore.offset + 1, status: 'SETTLED' });
+    adjacencyIndex.insert(event);
+    if (taintLedger.snapshot(src).balancePaise >= event.amountPaise) taintLedger.ingest([event]);
+    graphPrint.markDirty(src); graphPrint.markDirty(dst);
   } else if (verdict === 'BLOCK') {
     const registryRecord = { id: result.to, reason: result.reasons.join('; ') || result.reason, source: 'TrustMesh risk orchestrator', at: result.at, transactionId: result.id };
-    store.registry.set(result.to, { t: now, why: registryRecord.reason, source: registryRecord.source });
-    persist(registryPath, registryRecord);
+    localFlags.set(result.to, { status: 'ACTIVE', t: now, expiresAt: Date.now() + 15 * 60 * 1000, why: registryRecord.reason, source: registryRecord.source });
   } else {
     reviewQueue.unshift({ ...result, status: 'Pending review' });
   }
@@ -416,6 +439,32 @@ function localOnlyLedgerRecord(result) {
   return { provider: 'DRUNIX', mode: 'off', verified: false, transactionId: result.id, verdict: result.verdict, reason: 'Ledger integration disabled by configuration.' };
 }
 
+async function finalizeScreen(result, { rail = 'UPI', input = {} } = {}) {
+  rail = String(rail || 'UPI').toUpperCase();
+  gateFor(rail);
+  result.rail = rail;
+  if (input.stepUp === true && result.verdict === 'APPROVE') { result.verdict = 'STEP_UP'; result.reason = 'Additional customer verification is required.'; result.reasons = [...result.reasons, 'Customer step-up requested by rail policy']; }
+  const evidence = { crossRailExit: rail !== 'UPI', collector: false, distributor: false, activeAttestation: store.registry.has(result.from) || store.registry.has(result.to), taintPaise: 0, cacheStale: false, drunixUnhealthy: false, policyMandate: store.registry.has(result.from) || store.registry.has(result.to) };
+  result.path = escalationNeeded(evidence) ? 'CONSORTIUM' : 'FAST';
+  result.resolutionTier = result.path === 'CONSORTIUM' ? 'TIER_3_TRAIL_ESCALATION' : result.resolutionTier;
+  result.ledger = { ...localOnlyLedgerRecord(result), mode: drunix.mode };
+  if (result.path === 'CONSORTIUM' && drunix.enabled) {
+    try { result.ledger = await drunix.commitDecision(result); }
+    catch (error) {
+      result.ledger = { ...result.ledger, unavailable: true, reason: error.message };
+      result.verdict = rail === 'UPI' ? 'STEP_UP' : 'HOLD';
+      result.reason = 'Consortium intelligence is unavailable; transaction held for a safe retry.';
+      result.reasons = [...result.reasons, result.reason];
+    }
+    if (result.ledger.verified && result.ledger.verdict !== result.verdict) {
+      result.verdict = result.ledger.verdict;
+      result.reason = result.ledger.reason;
+    }
+  }
+  result.railGate = await enforce(result.verdict, rail, rail === 'UMI_DVP' ? umi : null);
+  return result;
+}
+
 function persistUmiRecord(record) {
   const entry = { ...record };
   delete entry.request;
@@ -454,8 +503,7 @@ function recordReview(item, verdict, ledger) {
   } else {
     counters.blocked++;
     counters.stoppedAmount += item.amount;
-    store.registry.set(item.to, { t: now, why: 'Analyst rejected held transaction', source: 'TrustMesh analyst review' });
-    persist(registryPath, { id: item.to, reason: 'Analyst rejected held transaction', source: 'TrustMesh analyst review', at: new Date().toISOString(), transactionId: item.id });
+    localFlags.set(item.to, { status: 'ACTIVE', t: now, expiresAt: Date.now() + 15 * 60 * 1000, why: 'Analyst rejected held transaction', source: 'TrustMesh analyst review' });
   }
 
   item.audit = addAudit({
@@ -528,6 +576,47 @@ function createApp() {
       if (req.method === 'OPTIONS') {
         res.writeHead(204, { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET,POST,OPTIONS', 'access-control-allow-headers': 'content-type' });
         return res.end();
+      }
+      if (req.method === 'POST' && p === '/api/events/settle') {
+        const body = await readBody(req);
+        const event = eventStore.append({ eventId: body.eventId || randomUUID(), transactionId: body.transactionId || randomUUID(), institutionId: body.institutionId || 'LOCAL', rail: body.rail || 'UPI', sourceAccount: tokenizeEntity(body.sourceAccount), destinationAccount: tokenizeEntity(body.destinationAccount), amountPaise: Number(body.amountPaise), eventTimestamp: body.eventTimestamp ? Date.parse(body.eventTimestamp) : Date.now(), ledgerSeq: Number(body.ledgerSeq || eventStore.offset + 1), status: 'SETTLED', parentTxId: body.parentTxId || null });
+        adjacencyIndex.insert(event);
+        if (body.rootEventId) { taintLedger.openRoot({ rootId: body.rootEventId, creditEventId: event.eventId, account: event.destinationAccount, amountPaise: event.amountPaise, ts: event.eventTimestamp, reportingBank: event.institutionId }); taintLedger.applyCredit({ ...event, rootTaint: { [body.rootEventId]: event.amountPaise } }); }
+        graphPrint.markDirty(event.sourceAccount); graphPrint.markDirty(event.destinationAccount);
+        return json(res, 201, { eventId: event.eventId, status: event.status, rail: event.rail, amountPaise: event.amountPaise });
+      }
+      if (req.method === 'POST' && p === '/api/events/reverse') {
+        const body = await readBody(req); const original = eventStore.events.find(e => e.eventId === body.eventId || e.transactionId === body.transactionId);
+        if (!original) return json(res, 404, { error: 'Settled event not found' });
+        const event = eventStore.append({ ...original, eventId: randomUUID(), transactionId: body.transactionId || `${original.transactionId}:reversal`, eventTimestamp: Date.now(), ledgerSeq: eventStore.offset + 1, status: 'REVERSED', parentTxId: original.eventId });
+        const reversal = taintLedger.applyReversal(event);
+        return json(res, 200, { eventId: event.eventId, status: event.status, reversal });
+      }
+      if (req.method === 'GET' && p === '/api/trail') {
+        const rootId = String(url.searchParams.get('root') || '');
+        const root = eventStore.events.find(e => e.eventId === rootId || e.transactionId === rootId);
+        const rows = root ? reconstructTrail(root.eventId, { events: eventStore.events, root, hopDepth: 4, branchLimit: 50 }) : [];
+        return json(res, 200, { root: rootId || null, rows: stitchTrail(rows.map(x => ({ hop: x.hop, event: x.event, amountPaise: x.event.amountPaise, fromToken: x.event.sourceAccount, toToken: x.event.destinationAccount, rail: x.event.rail, bank: x.event.institutionId }))) });
+      }
+      if (req.method === 'GET' && p.startsWith('/api/taint/')) return json(res, 200, taintLedger.snapshot(decodeURIComponent(p.slice('/api/taint/'.length))));
+      if (req.method === 'POST' && p === '/api/attestations') {
+        const body = await readBody(req);
+        if (!/^tm1:[^:]+:[0-9a-f]{64}$/.test(String(body.entityToken || ''))) return json(res, 400, { error: 'entityToken must be a consortium pseudonym' });
+        const payload = { ...body, attestationId: body.attestationId || randomUUID(), status: 'ACTIVE', version: 1 };
+        const result = await drunix.publishAttestation(payload); return json(res, result.verified ? 201 : 503, result);
+      }
+      if (req.method === 'POST' && p.startsWith('/api/attestations/') && p.endsWith('/dispute')) {
+        const id = decodeURIComponent(p.slice('/api/attestations/'.length, -'/dispute'.length)); const body = await readBody(req);
+        const result = await drunix.disputeAttestation(id, String(body.note || '')); return json(res, result.verified ? 200 : 503, result);
+      }
+      if (req.method === 'POST' && p.startsWith('/api/attestations/') && p.endsWith('/resolve')) {
+        const rootId = decodeURIComponent(p.slice('/api/attestations/'.length, -'/resolve'.length)); const body = await readBody(req);
+        const result = await drunix.resolveAttestation(rootId, String(body.outcome || ''), String(body.note || '')); return json(res, result.verified ? 200 : 503, result);
+      }
+      if (req.method === 'GET' && p === '/api/attestations') return json(res, 200, { attestations: await drunix.listAttestations(String(url.searchParams.get('token') || '')) });
+      if (req.method === 'GET' && p === '/api/consumer/status') {
+        try { await consortiumConsumer.poll(); } catch (error) { return json(res, 200, { ...consortiumConsumer.status(), isStale: true, healthy: false, error: error.message }); }
+        return json(res, 200, { ...consortiumConsumer.status(), healthy: true });
       }
       if (req.method === 'GET' && p === '/api/health') {
         return json(res, 200, { ok: true, service: 'trustmesh-workbench', uptime: process.uptime(), policyVersion: POLICY_VERSION, challengerReady: ebmChallenger.isReady(), ledger: drunix.publicStatus(), umi: umi.publicStatus() });
@@ -605,6 +694,7 @@ function createApp() {
       if (req.method === 'GET' && p === '/api/transactions') return json(res, 200, { decisions: recentDecisions.slice(0, Math.min(100, Number(url.searchParams.get('limit') || 30))) });
       if (req.method === 'GET' && p === '/api/registry') {
         return json(res, 200, {
+          freshness: consortiumConsumer.status(),
           records: [...store.registry].map(([id, r]) => ({ id, label: store.account(id)?.label || id, bank: store.account(id)?.bank, reason: r.why, source: r.source, at: iso(r.t) })).slice(-100).reverse(),
         });
       }
@@ -627,16 +717,8 @@ function createApp() {
       if (req.method === 'GET' && p === '/api/reviews') return json(res, 200, { reviews: reviewQueue.slice(0, 100) });
 
       if (req.method === 'POST' && p === '/api/transactions/analyze') {
-        const result = await screen(await readBody(req));
-        result.ledger = drunix.enabled ? await drunix.commitDecision(result) : localOnlyLedgerRecord(result);
-        if (result.ledger.verified && result.ledger.verdict !== result.verdict) {
-          result.verdict = result.ledger.verdict;
-          result.reason = result.ledger.reason;
-          result.reasons = [...new Set([`DRUNIX fraud-registry override: ${result.ledger.reason}`, ...result.reasons])];
-          result.reasonCodes = [{ code: 'R13_FRAUD_REGISTRY_HIT', agent: 'registry', category: 'consortium', title: 'Shared FraudRegistry match', detail: result.ledger.reason, logitDelta: 6.0, probDelta: 0.9 }, ...result.reasonCodes];
-          result.featureSnapshot = buildFeatureSnapshot(result);
-          result.snapshotHash = computeSnapshotHash(result.featureSnapshot);
-        }
+        const body = await readBody(req);
+        const result = await finalizeScreen(await screen(body), { rail: body.rail || 'UPI', input: body });
         result.status = ledgerStatusText(result);
         return json(res, 200, recordScreening(result));
       }
@@ -653,15 +735,7 @@ function createApp() {
           impossibleTravel: body.impossibleTravel,
           scriptedInput: body.scriptedInput,
         }, { maxAmount: 100000000 });
-        result.ledger = drunix.enabled ? await drunix.commitDecision(result) : localOnlyLedgerRecord(result);
-        if (result.ledger.verified && result.ledger.verdict !== result.verdict) {
-          result.verdict = result.ledger.verdict;
-          result.reason = result.ledger.reason;
-          result.reasons = [...new Set([`DRUNIX fraud-registry override: ${result.ledger.reason}`, ...result.reasons])];
-          result.reasonCodes = [{ code: 'R13_FRAUD_REGISTRY_HIT', agent: 'registry', category: 'consortium', title: 'Shared FraudRegistry match', detail: result.ledger.reason, logitDelta: 6.0, probDelta: 0.9 }, ...result.reasonCodes];
-          result.featureSnapshot = buildFeatureSnapshot(result);
-          result.snapshotHash = computeSnapshotHash(result.featureSnapshot);
-        }
+        await finalizeScreen(result, { rail: 'UMI_DVP', input: body });
         result.umiIntent = { ...intent, request: intent.body };
         delete result.umiIntent.body;
         result.umi = result.verdict === 'APPROVE'

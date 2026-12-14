@@ -726,13 +726,19 @@ async function loadTable() {
         </tr>`));
     } else if (state.tab === 'registry') {
       const d = await api('/api/registry');
-      el.innerHTML = table(['ENTITY', 'BANK', 'REASON', 'SOURCE', 'FIRST FLAGGED'], d.records.map(r => `<tr>
+      el.innerHTML = `<div class="freshness-badge ${d.freshness?.isStale ? 'stale' : 'fresh'}">Consortium cache ${d.freshness?.isStale ? 'STALE' : 'FRESH'} · checkpoint ${escapeHtml(d.freshness?.checkpoint || '—')}</div>` + table(['ENTITY', 'BANK', 'REASON', 'SOURCE', 'FIRST FLAGGED'], d.records.map(r => `<tr>
         <td><button class="entity-link" data-entity="${escapeHtml(r.id)}">${escapeHtml(r.label)} <span class="mono">${escapeHtml(r.id)}</span></button></td>
         <td>${escapeHtml(r.bank || '—')}</td>
         <td>${escapeHtml(r.reason)}</td>
         <td>${escapeHtml(r.source)}</td>
         <td class="mono">${new Date(r.at).toLocaleString('en-IN')}</td>
       </tr>`));
+    } else if (state.tab === 'money-trail') {
+      el.innerHTML = `<div class="trail-panel"><h3>Cross-bank money trail</h3><p>Enter a settled event ID or transaction ID. Amounts are integer paise; account identities are shown as consortium tokens.</p><div class="trail-controls"><input id="trail-root" aria-label="Root event or transaction ID" placeholder="Root event / transaction ID"><button class="small-button allow" data-trail-load>Reconstruct trail</button></div><div id="trail-results"></div></div>`;
+      el.querySelector('[data-trail-load]').addEventListener('click', async () => { const root=el.querySelector('#trail-root').value.trim(); const target=el.querySelector('#trail-results'); try { const d=await api(`/api/trail?root=${encodeURIComponent(root)}`); target.innerHTML=table(['HOP','BANK','RAIL','FROM TOKEN','TO TOKEN','AMOUNT','TAINTED','PROVENANCE'],d.rows.map(r=>`<tr><td>${r.hop}</td><td>${escapeHtml(r.bank||'—')}</td><td>${escapeHtml(r.rail||'—')}</td><td class="mono">${escapeHtml(r.fromToken||'—')}</td><td class="mono">${escapeHtml(r.toToken||'—')}</td><td>${num(r.amountPaise)} paise</td><td>${num(r.taintedAmountPaise)} paise</td><td>${escapeHtml(r.provenance)}</td></tr>`)); } catch(e){ target.textContent=e.message; } });
+    } else if (state.tab === 'attestations') {
+      const d=await api('/api/attestations');
+      el.innerHTML=`<div class="trail-panel"><h3>Consortium risk attestations</h3><p>Lifecycle and tainted value reported by participating banks. A dispute pauses hard vetoes while retaining the record for review.</p><div class="freshness-badge">Cache ${consortiumBadge()}</div></div>`+table(['TOKEN','ROOT CASE','HOP','RAIL','TAINTED AMOUNT','ROLE','STATUS','EXPIRES','VERSION'],(d.attestations||[]).map(a=>`<tr><td class="mono">${escapeHtml(a.entityToken)}</td><td class="mono">${escapeHtml(a.rootEventId)}</td><td>${a.hopIndex}</td><td>${escapeHtml(a.rail)}</td><td>${num(a.taintedAmountPaise)} paise</td><td>${escapeHtml(a.muleRole)}</td><td><span class="pill ${a.status==='ACTIVE'?'block':a.status==='DISPUTED'?'hold':'approve'}">${escapeHtml(a.status)}</span></td><td class="mono">${escapeHtml(a.expiresAt)}</td><td>${a.version}</td></tr>`));
     } else if (state.tab === 'ledger') {
       const [d, txData] = await Promise.all([api('/api/ledger'), api('/api/transactions?limit=15')]);
       txData.decisions.forEach(item => state.decisionsById.set(item.id, item));

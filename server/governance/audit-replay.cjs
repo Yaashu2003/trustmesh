@@ -1,18 +1,13 @@
 'use strict';
 
 const fs = require('node:fs');
-const { createHash, createHmac } = require('node:crypto');
+const { createHash } = require('node:crypto');
+const { tokenizeEntity } = require('../identity/tokenizer.cjs');
 const { POLICY_VERSION } = require('../agents/reason-codes.cjs');
 const { orchestrate } = require('../agents/orchestrator.cjs');
 
-const HASH_SALT = process.env.TRUSTMESH_HASH_SALT || '';
-
 function pseudonymizeId(entityId) {
-  const raw = String(entityId || '');
-  if (HASH_SALT) {
-    return `hmac:${createHmac('sha256', HASH_SALT).update(raw).digest('hex')}`;
-  }
-  return `sha256:${createHash('sha256').update(raw).digest('hex')}`;
+  return tokenizeEntity(entityId);
 }
 
 function stableStringify(value) {
