@@ -14,6 +14,7 @@ const state = {
   searchResults: [],
   umiEnabled: false,
   umiReachable: false,
+  umiSimulated: false,
   lastSim: null,
   lastReplay: null,
   lastDecision: null,
@@ -720,7 +721,7 @@ async function loadTable() {
     } else if (state.tab === 'umi') {
       const d = await api('/api/umi/pending');
       const demoUmi = [
-        { transactionId: 'DEMO-750-APPROVE', settlementId: 'SETTLE-DEMO-001', assetType: 'T2BOND', status: 'READY · DEMO' },
+        { transactionId: 'DEMO-750-APPROVE', settlementId: 'SETTLE-DEMO-001', assetType: 'T2BOND', status: state.umiSimulated ? 'SUBMITTED · SIMULATED' : 'READY' },
         { transactionId: 'DEMO-1500-REVIEW', settlementId: 'SETTLE-DEMO-002', assetType: 'T2BOND', status: 'REVIEW · DEMO' },
         { transactionId: 'DEMO-MULE-BLOCK', settlementId: 'SETTLE-DEMO-003', assetType: 'T2BOND', status: 'BLOCKED · DEMO' },
       ];
@@ -731,7 +732,7 @@ async function loadTable() {
           <td class="mono">${escapeHtml(row.settlementId)}</td>
           <td>${escapeHtml(row.assetType)}</td>
           <td>${escapeHtml(row.status)}${row.lastError ? `<br><span class="mono">${escapeHtml(row.lastError)}</span>` : ''}</td>
-          <td>${['READY', 'ERROR'].includes(row.status) ? `<button class="small-button allow" data-umi-submit="${escapeHtml(row.transactionId)}">Submit ReqSettle</button>` : row.status === 'SUBMITTING' ? 'Sending…' : row.status === 'SUBMITTED' ? `HTTP ${escapeHtml(row.submission?.httpStatus || 'accepted')}` : '—'}</td>
+          <td>${row.transactionId === 'DEMO-750-APPROVE' && !state.umiSimulated ? '<button class="small-button allow" data-umi-simulate>Simulate submit</button>' : row.status === 'SUBMITTING' ? 'Sending…' : row.status.includes('SUBMITTED') ? 'Simulated · no external request' : ['READY', 'ERROR'].includes(row.status) && d.enabled ? `<button class="small-button allow" data-umi-submit="${escapeHtml(row.transactionId)}">Submit ReqSettle</button>` : '—'}</td>
         </tr>`));
     } else if (state.tab === 'registry') {
       const d = await api('/api/registry');
@@ -749,7 +750,8 @@ async function loadTable() {
         try { const d=await api(`/api/trail?root=${encodeURIComponent(root)}`);
           if(!d.rows?.length){target.innerHTML='<div class="empty-guide"><b>No settled trail found</b><p>Use an APPROVED payment ID. The local event trail contains screened payments, not all seeded graph history.</p></div>';return;}
           const rows=d.rows, total=rows.reduce((n,r)=>n+Number(r.amountPaise||0),0), tainted=rows.reduce((n,r)=>n+Number(r.taintedAmountPaise||0),0);
-          target.innerHTML=`<div class="trail-summary"><div><small>HOPS</small><b>${rows.length}</b></div><div><small>TRANSFER VALUE</small><b>${num(total)} paise</b></div><div><small>EST. TAINTED</small><b>${num(tainted)} paise</b></div></div><div class="flow-list">${rows.map(r=>`<div class="flow-hop"><div class="flow-hop-index">HOP ${r.hop}</div><div class="flow-hop-main"><b>${escapeHtml(r.bank||'Local bank')} · ${escapeHtml(r.rail||'UPI')}</b><span class="mono">${escapeHtml(r.fromToken||'—')} → ${escapeHtml(r.toToken||'—')}</span><small>${escapeHtml(r.provenance||'LOCAL_BANK')}</small></div><div class="flow-hop-value"><b>${num(r.amountPaise)} paise</b><span>${num(r.taintedAmountPaise)} attributed</span></div></div>`).join('')}</div>`;
+          const pct=total?Math.round(tainted/total*100):0, ending=rows[rows.length-1];
+          target.innerHTML=`<div class="trail-summary"><div><small>HOPS</small><b>${rows.length}</b></div><div><small>TRANSFER VALUE</small><b>${num(total)} paise</b></div><div><small>EST. TAINTED</small><b>${num(tainted)} paise</b></div></div><div class="trail-decision"><b>Case readout</b><p>${pct>0?'Risk-attributed value appears across the traced path.':'No tainted share is recorded for this path.'} The latest observed recipient is <strong>${escapeHtml(ending?.toToken||'the last hop')}</strong>. Review the final hop and confirm the underlying case before taking action.</p><span>Suggested analyst action: verify the latest recipient and escalate only if corroborating evidence supports it.</span></div><div class="flow-diagram">${rows.map((r,i)=>`<div class="flow-node"><small>HOP ${i+1} · ${escapeHtml(r.bank||'Bank')}</small><b>${escapeHtml(r.toToken||'Recipient')}</b><span>${num(r.amountPaise)} paise · ${escapeHtml(r.rail||'UPI')}</span></div>${i<rows.length-1?'<div class="flow-arrow">→</div>':''}`).join('')}</div><div class="flow-list">${rows.map(r=>`<div class="flow-hop"><div class="flow-hop-index">HOP ${r.hop}</div><div class="flow-hop-main"><b>${escapeHtml(r.bank||'Local bank')} · ${escapeHtml(r.rail||'UPI')}</b><span class="mono">${escapeHtml(r.fromToken||'—')} → ${escapeHtml(r.toToken||'—')}</span><small>${escapeHtml(r.provenance||'LOCAL_BANK')}</small></div><div class="flow-hop-value"><b>${num(r.amountPaise)} paise</b><span>${num(r.taintedAmountPaise)} attributed</span></div></div>`).join('')}</div>`;
         } catch(e){target.innerHTML=`<div class="empty-guide"><b>Trace unavailable</b><p>${escapeHtml(e.message)}</p></div>`;}
       });
     } else if (state.tab === 'attestations') {
@@ -825,6 +827,7 @@ async function loadTable() {
     el.querySelectorAll('[data-copy-tx]').forEach(b => b.addEventListener('click', async () => { try { await navigator.clipboard.writeText(b.dataset.copyTx); b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1200); } catch { toast(`Transaction ID: ${b.dataset.copyTx}`); } }));
     el.querySelectorAll('[data-review]').forEach(b => b.addEventListener('click', () => review(b.dataset.review, b.dataset.action)));
     el.querySelectorAll('[data-umi-submit]').forEach(b => b.addEventListener('click', () => submitUmi(b.dataset.umiSubmit, b)));
+    el.querySelector('[data-umi-simulate]')?.addEventListener('click', () => { state.umiSimulated = true; toast('UMI settlement simulated locally; no request was sent.'); loadTable(); });
     el.querySelectorAll('[data-replay]').forEach(b => b.addEventListener('click', () => replayAudit(b.dataset.replay)));
     el.querySelectorAll('[data-drift-sim]').forEach(b => b.addEventListener('click', () => simulateDrift(b.dataset.driftSim, b)));
     $('#gov-register-model')?.addEventListener('click', registerModelOnDrunix);
