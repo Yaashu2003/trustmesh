@@ -52,7 +52,7 @@ function escapeHtml(value) {
 
 function renderOverview(o) {
   state.drunixEnabled = !!o.ledger?.enabled;
-  $('#service-status').textContent = `${o.umi?.enabled ? 'UMI gate enabled' : 'UMI gate off'} · ${state.drunixEnabled ? 'DRUNIX ledger live' : 'DRUNIX preview (local mode)'}`;
+  $('#service-status').textContent = `${o.umi?.enabled ? 'UMI gate enabled' : 'UMI settlement examples'} · ${state.drunixEnabled ? 'DRUNIX ledger live' : 'DRUNIX preview (local mode)'}`;
   $('#dataset-count').textContent = `${num(o.transactionCount)} payments indexed`;
   $('#metric-transactions').textContent = num(o.transactionCount);
   $('#metric-accounts').textContent = num(o.accountCount);
@@ -725,7 +725,7 @@ async function loadTable() {
         { transactionId: 'DEMO-MULE-BLOCK', settlementId: 'SETTLE-DEMO-003', assetType: 'T2BOND', status: 'BLOCKED · DEMO' },
       ];
       const settlements = d.settlements.length ? d.settlements : (!d.enabled ? demoUmi : []);
-      el.innerHTML = `<p style="padding:12px 16px 0;margin:0;color:#475569;font-size:13px">${d.enabled ? '<b>UMI Pre-Settlement Gate Active:</b> Only APPROVED transactions can be submitted to live Nfinite UMI ReqSettle.' : 'UMI gate is disabled. Set TRUSTMESH_UMI_MODE=required and restart the server.'}</p>`
+      el.innerHTML = `<p style="padding:12px 16px 0;margin:0;color:#475569;font-size:13px">${d.enabled ? '<b>UMI Pre-Settlement Gate Active:</b> Only APPROVED transactions can be submitted to live Nfinite UMI ReqSettle.' : '<b>UMI settlement examples:</b> Sample READY, REVIEW, and BLOCKED cases are shown for the demo.'}</p>`
         + table(['TRUSTMESH DECISION', 'UMI SETTLEMENT', 'ASSET', 'STATUS', 'ACTION'], settlements.map(row => `<tr>
           <td class="mono">${escapeHtml(row.transactionId)}</td>
           <td class="mono">${escapeHtml(row.settlementId)}</td>
