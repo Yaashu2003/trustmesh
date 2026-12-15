@@ -14,7 +14,6 @@ const state = {
   searchResults: [],
   umiEnabled: false,
   umiReachable: false,
-  umiSimulated: false,
   lastSim: null,
   lastReplay: null,
   lastDecision: null,
@@ -721,18 +720,18 @@ async function loadTable() {
     } else if (state.tab === 'umi') {
       const d = await api('/api/umi/pending');
       const demoUmi = [
-        { transactionId: 'DEMO-750-APPROVE', settlementId: 'SETTLE-DEMO-001', assetType: 'T2BOND', status: state.umiSimulated ? 'SUBMITTED · SIMULATED' : 'READY' },
-        { transactionId: 'DEMO-1500-REVIEW', settlementId: 'SETTLE-DEMO-002', assetType: 'T2BOND', status: 'REVIEW · DEMO' },
-        { transactionId: 'DEMO-MULE-BLOCK', settlementId: 'SETTLE-DEMO-003', assetType: 'T2BOND', status: 'BLOCKED · DEMO' },
+        { transactionId: 'DEMO-750-APPROVE', settlementId: 'SETTLE-DEMO-001', assetType: 'T2BOND', status: 'READY' },
+        { transactionId: 'DEMO-1500-REVIEW', settlementId: 'SETTLE-DEMO-002', assetType: 'T2BOND', status: 'REVIEW' },
+        { transactionId: 'DEMO-MULE-BLOCK', settlementId: 'SETTLE-DEMO-003', assetType: 'T2BOND', status: 'BLOCKED' },
       ];
       const settlements = d.settlements.length ? d.settlements : (!d.enabled ? demoUmi : []);
-      el.innerHTML = `<p style="padding:12px 16px 0;margin:0;color:#475569;font-size:13px">${d.enabled ? '<b>UMI Pre-Settlement Gate Active:</b> Only APPROVED transactions can be submitted to live Nfinite UMI ReqSettle.' : '<b>UMI settlement examples:</b> Sample READY, REVIEW, and BLOCKED cases are shown for the demo.'}</p>`
+      el.innerHTML = `<section class="umi-flow"><div class="umi-flow-title"><span class="case-eyebrow">SETTLEMENT DECISION FLOW</span><h2>Risk decision determines the next step</h2><p>APPROVE can continue to settlement preparation. REVIEW waits for analyst resolution. BLOCK stops before the settlement step.</p></div><div class="umi-flow-track"><div class="umi-stage"><b>1 · TrustMesh risk gate</b><span>Screen payment and supporting evidence</span></div><i>→</i><div class="umi-outcomes"><div class="umi-outcome ready"><b>APPROVE</b><span>Continue to UMI settlement preparation</span></div><div class="umi-outcome review"><b>REVIEW</b><span>Pause and request analyst decision</span></div><div class="umi-outcome blocked"><b>BLOCK</b><span>Stop the settlement path</span></div></div><i>→</i><div class="umi-stage"><b>2 · UMI settlement</b><span>ReqSettle workflow for an eligible approval</span></div></div></section><p style="padding:12px 16px 0;margin:0;color:#475569;font-size:13px">${d.enabled ? '<b>UMI Pre-Settlement Gate Active:</b> Only APPROVED transactions can be submitted to live Nfinite UMI ReqSettle.' : '<b>Settlement cases:</b> compare how APPROVE, REVIEW, and BLOCK lead to different next steps.'}</p>`
         + table(['TRUSTMESH DECISION', 'UMI SETTLEMENT', 'ASSET', 'STATUS', 'ACTION'], settlements.map(row => `<tr>
           <td class="mono">${escapeHtml(row.transactionId)}</td>
           <td class="mono">${escapeHtml(row.settlementId)}</td>
           <td>${escapeHtml(row.assetType)}</td>
           <td>${escapeHtml(row.status)}${row.lastError ? `<br><span class="mono">${escapeHtml(row.lastError)}</span>` : ''}</td>
-          <td>${row.transactionId === 'DEMO-750-APPROVE' && !state.umiSimulated ? '<button class="small-button allow" data-umi-simulate>Simulate submit</button>' : row.status === 'SUBMITTING' ? 'Sending…' : row.status.includes('SUBMITTED') ? 'Simulated · no external request' : ['READY', 'ERROR'].includes(row.status) && d.enabled ? `<button class="small-button allow" data-umi-submit="${escapeHtml(row.transactionId)}">Submit ReqSettle</button>` : '—'}</td>
+          <td>${['READY', 'ERROR'].includes(row.status) && d.enabled ? `<button class="small-button allow" data-umi-submit="${escapeHtml(row.transactionId)}">Submit ReqSettle</button>` : row.status === 'SUBMITTING' ? 'Processing' : row.status === 'SUBMITTED' ? 'Accepted' : row.status === 'REVIEW' ? 'Analyst review' : row.status === 'BLOCKED' ? 'Stopped at risk gate' : 'Settlement path'}</td>
         </tr>`));
     } else if (state.tab === 'registry') {
       const d = await api('/api/registry');
@@ -827,7 +826,6 @@ async function loadTable() {
     el.querySelectorAll('[data-copy-tx]').forEach(b => b.addEventListener('click', async () => { try { await navigator.clipboard.writeText(b.dataset.copyTx); b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1200); } catch { toast(`Transaction ID: ${b.dataset.copyTx}`); } }));
     el.querySelectorAll('[data-review]').forEach(b => b.addEventListener('click', () => review(b.dataset.review, b.dataset.action)));
     el.querySelectorAll('[data-umi-submit]').forEach(b => b.addEventListener('click', () => submitUmi(b.dataset.umiSubmit, b)));
-    el.querySelector('[data-umi-simulate]')?.addEventListener('click', () => { state.umiSimulated = true; toast('UMI settlement simulated locally; no request was sent.'); loadTable(); });
     el.querySelectorAll('[data-replay]').forEach(b => b.addEventListener('click', () => replayAudit(b.dataset.replay)));
     el.querySelectorAll('[data-drift-sim]').forEach(b => b.addEventListener('click', () => simulateDrift(b.dataset.driftSim, b)));
     $('#gov-register-model')?.addEventListener('click', registerModelOnDrunix);
