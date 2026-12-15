@@ -17,6 +17,8 @@ const state = {
   lastSim: null,
   lastReplay: null,
   lastDecision: null,
+  trailRoot: '',
+  trailHtml: '',
   decisionsById: new Map(),
   drunixEnabled: false,
   zoom: 1,
@@ -717,19 +719,19 @@ async function loadTable() {
       </div>`;
     } else if (state.tab === 'umi') {
       const d = await api('/api/umi/pending');
-      const umiDemo = [
-        { transactionId: 'DEMO-750-UPI-DVP', settlementId: 'SETTLE-DEMO-001', assetType: 'T2BOND', status: 'READY · DEMO' },
+      const demoUmi = [
+        { transactionId: 'DEMO-750-APPROVE', settlementId: 'SETTLE-DEMO-001', assetType: 'T2BOND', status: 'READY · DEMO' },
         { transactionId: 'DEMO-1500-REVIEW', settlementId: 'SETTLE-DEMO-002', assetType: 'T2BOND', status: 'REVIEW · DEMO' },
         { transactionId: 'DEMO-MULE-BLOCK', settlementId: 'SETTLE-DEMO-003', assetType: 'T2BOND', status: 'BLOCKED · DEMO' },
       ];
-      const umiRows = d.settlements.length ? d.settlements : (!d.enabled ? umiDemo : []);
+      const settlements = d.settlements.length ? d.settlements : (!d.enabled ? demoUmi : []);
       el.innerHTML = `<p style="padding:12px 16px 0;margin:0;color:#475569;font-size:13px">${d.enabled ? '<b>UMI Pre-Settlement Gate Active:</b> Only APPROVED transactions can be submitted to live Nfinite UMI ReqSettle.' : 'UMI gate is disabled. Set TRUSTMESH_UMI_MODE=required and restart the server.'}</p>`
-        + table(['TRUSTMESH DECISION', 'UMI SETTLEMENT', 'ASSET', 'STATUS', 'ACTION'], umiRows.map(row => `<tr>
+        + table(['TRUSTMESH DECISION', 'UMI SETTLEMENT', 'ASSET', 'STATUS', 'ACTION'], settlements.map(row => `<tr>
           <td class="mono">${escapeHtml(row.transactionId)}</td>
           <td class="mono">${escapeHtml(row.settlementId)}</td>
           <td>${escapeHtml(row.assetType)}</td>
           <td>${escapeHtml(row.status)}${row.lastError ? `<br><span class="mono">${escapeHtml(row.lastError)}</span>` : ''}</td>
-          <td>${['READY', 'ERROR'].includes(row.status) && d.enabled ? `<button class="small-button allow" data-umi-submit="${escapeHtml(row.transactionId)}">Submit ReqSettle</button>` : row.status === 'SUBMITTING' ? 'Sending…' : row.status === 'SUBMITTED' ? `HTTP ${escapeHtml(row.submission?.httpStatus || 'accepted')}` : 'Preview only'}</td>
+          <td>${['READY', 'ERROR'].includes(row.status) ? `<button class="small-button allow" data-umi-submit="${escapeHtml(row.transactionId)}">Submit ReqSettle</button>` : row.status === 'SUBMITTING' ? 'Sending…' : row.status === 'SUBMITTED' ? `HTTP ${escapeHtml(row.submission?.httpStatus || 'accepted')}` : '—'}</td>
         </tr>`));
     } else if (state.tab === 'registry') {
       const d = await api('/api/registry');
@@ -835,7 +837,8 @@ async function loadTable() {
 async function refresh() {
   try {
     renderOverview(await api('/api/overview'));
-    await loadTable();
+    // Keep investigator workspace content in place during the background refresh.
+    if (!['money-trail', 'attestations', 'umi'].includes(state.tab)) await loadTable();
   } catch (e) {
     toast(e.message);
   }
