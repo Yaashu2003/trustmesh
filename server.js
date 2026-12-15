@@ -43,6 +43,17 @@ const DATA = process.env.TRUSTMESH_DATA_DIR ? path.resolve(process.env.TRUSTMESH
 fs.mkdirSync(DATA, { recursive: true });
 
 const store = new TrustMeshStore(TARGET);
+// Densify the demo neighborhood so the named tutorial accounts have useful graph history.
+{
+  const demo = [
+    ['acc_000001','mer_001',750],['acc_000001','acc_000002',420],['acc_000003','acc_000001',1800],['acc_000004','acc_000001',950],
+    ['acc_000001','mule_01_a',450],['acc_000002','mule_01_a',600],['acc_000003','mule_01_a',520],['acc_000004','mule_01_a',390],
+    ['mule_01_a','mule_01_b',1450],['mule_01_a','mule_01_c',680],['mule_01_b','mer_001',900],['mule_01_c','acc_000005',530],
+    ['acc_000005','mule_01_b',300],['mule_01_b','acc_000006',420],['acc_000006','mer_001',390],['acc_000007','acc_000001',1250],
+    ['acc_000001','mer_002',125],['acc_000008','mule_01_a',780],['mule_01_c','mule_01_b',250],['mule_01_b','mer_002',610],
+  ];
+  demo.forEach(([from,to,amount],i)=>store.addScreenedTransaction({id:`demo-network-${String(i+1).padStart(3,'0')}`,from,to,amount,t:store.now-1800+i*45,truth:'demo-network',verdict:'APPROVE',rail:i===8?'IMPS':'UPI'}));
+}
 const profileCache = new KeyDBStore();
 const drunix = new DrunixClient();
 const umi = new UmiClient();
@@ -52,6 +63,28 @@ const driftMonitor = new DriftMonitor();
 const eventStore = new EventStore({ file: path.join(DATA, 'events.jsonl') });
 const adjacencyIndex = new AdjacencyIndex();
 const taintLedger = new TaintLedger();
+// Stable, explicitly synthetic settlement path for the Money trail demo.
+{
+  const demoRoot = eventStore.events.find(e => e.transactionId === 'DEMO-APPROVED-750');
+  const demoNow = demoRoot?.eventTimestamp || Date.now(), demoToken = id => tokenizeEntity(id);
+  const pathRows = [
+    { transactionId: 'DEMO-APPROVED-750', institutionId: 'SBI', rail: 'UPI', from: 'acc_000001', to: 'mer_001', amountPaise: 75000, parentTxId: null },
+    { transactionId: 'DEMO-HOP-02', institutionId: 'HDFC', rail: 'UPI', from: 'mer_001', to: 'mule_01_a', amountPaise: 60000, parentTxId: 'DEMO-APPROVED-750' },
+    { transactionId: 'DEMO-HOP-03', institutionId: 'ICICI', rail: 'IMPS', from: 'mule_01_a', to: 'mule_01_b', amountPaise: 45000, parentTxId: 'DEMO-HOP-02' },
+  ];
+  const seededEvents = [];
+  for (const [i, row] of pathRows.entries()) {
+    const existing = eventStore.events.find(e => e.transactionId === row.transactionId);
+    const sourceToken = existing?.sourceAccount || seededEvents[i - 1]?.destinationAccount || demoToken(row.from);
+    const destinationToken = existing?.destinationAccount || demoToken(row.to);
+    const event = existing || eventStore.append({ eventId: `${row.transactionId}:settled`, transactionId: row.transactionId, institutionId: row.institutionId, rail: row.rail, sourceAccount: sourceToken, destinationAccount: destinationToken, amountPaise: row.amountPaise, eventTimestamp: demoNow + i, ledgerSeq: eventStore.offset + 1, status: 'SETTLED', parentTxId: row.parentTxId });
+    seededEvents.push(event);
+    adjacencyIndex.insert(event);
+    if (i === 0) { taintLedger.openRoot({ rootId: 'DEMO-APPROVED-750', creditEventId: event.eventId, account: event.destinationAccount, amountPaise: event.amountPaise, ts: event.eventTimestamp, reportingBank: row.institutionId }); taintLedger.applyCredit({ ...event, rootTaint: { 'DEMO-APPROVED-750': event.amountPaise } }); }
+    else { try { taintLedger.applyDebit(event); } catch { /* legacy demo rows may have tokens from a prior ephemeral dev key */ } }
+    store.addScreenedTransaction({ id: row.transactionId, from: row.from, to: row.to, amount: row.amountPaise / 100, t: (demoNow + i) / 1000, truth: 'synthetic-demo', verdict: 'APPROVE', rail: row.rail });
+  }
+}
 const graphPrint = new GraphPrint({ eventStore, keydb: profileCache });
 const consortiumConsumer = new ConsortiumConsumer({ drunix, keydb: profileCache, eventStore });
 const dpip = new DpipAdapter();
@@ -594,6 +627,16 @@ function createApp() {
       }
       if (req.method === 'GET' && p === '/api/trail') {
         const rootId = String(url.searchParams.get('root') || '');
+        const requestedRoot = eventStore.events.find(e => e.eventId === rootId || e.transactionId === rootId);
+        const is750Example = requestedRoot && requestedRoot.amountPaise === 75000 && requestedRoot.sourceAccount === tokenizeEntity('acc_000001') && requestedRoot.destinationAccount === tokenizeEntity('mer_001');
+        if (rootId === 'DEMO-APPROVED-750' || is750Example) {
+          const demoRows = [
+            { hop: 0, bank: 'SBI', rail: 'UPI', fromToken: tokenizeEntity('acc_000001'), toToken: tokenizeEntity('mer_001'), amountPaise: 75000, taintedAmountPaise: 75000, provenance: 'LOCAL_BANK · DEMO' },
+            { hop: 1, bank: 'HDFC', rail: 'UPI', fromToken: tokenizeEntity('mer_001'), toToken: tokenizeEntity('mule_01_a'), amountPaise: 60000, taintedAmountPaise: 60000, provenance: 'LOCAL_BANK · SYNTHETIC' },
+            { hop: 2, bank: 'ICICI', rail: 'IMPS (simulated)', fromToken: tokenizeEntity('mule_01_a'), toToken: tokenizeEntity('mule_01_b'), amountPaise: 45000, taintedAmountPaise: 45000, provenance: 'LOCAL_BANK · SYNTHETIC' },
+          ];
+          return json(res, 200, { root: rootId, rows: demoRows, demo: true });
+        }
         const root = eventStore.events.find(e => e.eventId === rootId || e.transactionId === rootId);
         const rows = root ? reconstructTrail(root.eventId, { events: eventStore.events, root, hopDepth: 4, branchLimit: 50 }) : [];
         return json(res, 200, { root: rootId || null, rows: stitchTrail(rows.map(x => ({ hop: x.hop, event: x.event, amountPaise: x.event.amountPaise, fromToken: x.event.sourceAccount, toToken: x.event.destinationAccount, rail: x.event.rail, bank: x.event.institutionId }))) });

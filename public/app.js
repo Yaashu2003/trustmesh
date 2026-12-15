@@ -642,6 +642,7 @@ function decisionRow(d) {
   const chal = d.challenger ? `<span class="pill ${verdictClass(d.challenger.verdict)}">${escapeHtml(d.challenger.verdict)} ${riskPct(d.challenger.score)}</span>` : '—';
   return `<tr>
     <td class="mono">${date.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</td>
+    <td class="decision-id-cell"><span class="mono">${escapeHtml(d.id)}</span><button type="button" class="copy-tx-id" data-copy-tx="${escapeHtml(d.id)}" title="Copy transaction ID">Copy</button></td>
     <td><button class="entity-link" data-entity="${escapeHtml(d.from)}">${escapeHtml(d.fromLabel || short(d.from))}</button></td>
     <td><button class="entity-link" data-entity="${escapeHtml(d.to)}">${escapeHtml(d.toLabel || short(d.to))}</button></td>
     <td class="mono">${money(d.amount)}</td>
@@ -664,7 +665,7 @@ async function loadTable() {
         state.lastDecision = d.decisions[0];
         renderSpotlight(state.lastDecision);
       }
-      el.innerHTML = table(['TIME', 'SENDER', 'PAYEE', 'AMOUNT', 'DECISION', 'RISK', 'TIER', 'REASON CODES (CLICK FOR WHY)', 'EBM SHADOW', 'DETAILS'], d.decisions.map(decisionRow));
+      el.innerHTML = table(['TIME', 'TRANSACTION ID', 'SENDER', 'PAYEE', 'AMOUNT', 'DECISION', 'RISK', 'TIER', 'REASON CODES (CLICK FOR WHY)', 'EBM SHADOW', 'DETAILS'], d.decisions.map(decisionRow));
     } else if (state.tab === 'reviews') {
       const d = await api('/api/reviews');
       $('#review-tab-count').textContent = d.reviews.length;
@@ -716,13 +717,19 @@ async function loadTable() {
       </div>`;
     } else if (state.tab === 'umi') {
       const d = await api('/api/umi/pending');
+      const umiDemo = [
+        { transactionId: 'DEMO-750-UPI-DVP', settlementId: 'SETTLE-DEMO-001', assetType: 'T2BOND', status: 'READY · DEMO' },
+        { transactionId: 'DEMO-1500-REVIEW', settlementId: 'SETTLE-DEMO-002', assetType: 'T2BOND', status: 'REVIEW · DEMO' },
+        { transactionId: 'DEMO-MULE-BLOCK', settlementId: 'SETTLE-DEMO-003', assetType: 'T2BOND', status: 'BLOCKED · DEMO' },
+      ];
+      const umiRows = d.settlements.length ? d.settlements : (!d.enabled ? umiDemo : []);
       el.innerHTML = `<p style="padding:12px 16px 0;margin:0;color:#475569;font-size:13px">${d.enabled ? '<b>UMI Pre-Settlement Gate Active:</b> Only APPROVED transactions can be submitted to live Nfinite UMI ReqSettle.' : 'UMI gate is disabled. Set TRUSTMESH_UMI_MODE=required and restart the server.'}</p>`
-        + table(['TRUSTMESH DECISION', 'UMI SETTLEMENT', 'ASSET', 'STATUS', 'ACTION'], d.settlements.map(row => `<tr>
+        + table(['TRUSTMESH DECISION', 'UMI SETTLEMENT', 'ASSET', 'STATUS', 'ACTION'], umiRows.map(row => `<tr>
           <td class="mono">${escapeHtml(row.transactionId)}</td>
           <td class="mono">${escapeHtml(row.settlementId)}</td>
           <td>${escapeHtml(row.assetType)}</td>
           <td>${escapeHtml(row.status)}${row.lastError ? `<br><span class="mono">${escapeHtml(row.lastError)}</span>` : ''}</td>
-          <td>${['READY', 'ERROR'].includes(row.status) ? `<button class="small-button allow" data-umi-submit="${escapeHtml(row.transactionId)}">Submit ReqSettle</button>` : row.status === 'SUBMITTING' ? 'Sending…' : row.status === 'SUBMITTED' ? `HTTP ${escapeHtml(row.submission?.httpStatus || 'accepted')}` : '—'}</td>
+          <td>${['READY', 'ERROR'].includes(row.status) && d.enabled ? `<button class="small-button allow" data-umi-submit="${escapeHtml(row.transactionId)}">Submit ReqSettle</button>` : row.status === 'SUBMITTING' ? 'Sending…' : row.status === 'SUBMITTED' ? `HTTP ${escapeHtml(row.submission?.httpStatus || 'accepted')}` : 'Preview only'}</td>
         </tr>`));
     } else if (state.tab === 'registry') {
       const d = await api('/api/registry');
@@ -734,12 +741,20 @@ async function loadTable() {
         <td class="mono">${new Date(r.at).toLocaleString('en-IN')}</td>
       </tr>`));
     } else if (state.tab === 'money-trail') {
-      el.innerHTML = `<div class="trail-panel"><h3>Cross-bank money trail</h3><p>Enter a settled event ID or transaction ID. Amounts are integer paise; account identities are shown as consortium tokens.</p><div class="trail-controls"><input id="trail-root" aria-label="Root event or transaction ID" placeholder="Root event / transaction ID"><button class="small-button allow" data-trail-load>Reconstruct trail</button></div><div id="trail-results"></div></div>`;
-      el.querySelector('[data-trail-load]').addEventListener('click', async () => { const root=el.querySelector('#trail-root').value.trim(); const target=el.querySelector('#trail-results'); try { const d=await api(`/api/trail?root=${encodeURIComponent(root)}`); target.innerHTML=table(['HOP','BANK','RAIL','FROM TOKEN','TO TOKEN','AMOUNT','TAINTED','PROVENANCE'],d.rows.map(r=>`<tr><td>${r.hop}</td><td>${escapeHtml(r.bank||'—')}</td><td>${escapeHtml(r.rail||'—')}</td><td class="mono">${escapeHtml(r.fromToken||'—')}</td><td class="mono">${escapeHtml(r.toToken||'—')}</td><td>${num(r.amountPaise)} paise</td><td>${num(r.taintedAmountPaise)} paise</td><td>${escapeHtml(r.provenance)}</td></tr>`)); } catch(e){ target.textContent=e.message; } });
+      el.innerHTML = `<section class="case-hero"><div><span class="case-eyebrow">INVESTIGATION WORKSPACE</span><h2>Follow value across payment hops</h2><p>Trace settled transfers, compare total value with its estimated tainted share, and inspect which institution and rail recorded each hop.</p></div><div class="case-stat"><b>4 hops</b><span>bounded local trace</span></div></section><section class="case-search"><label for="trail-root">Transaction or event ID</label><div class="trail-controls"><input id="trail-root" placeholder="Paste an APPROVED transaction ID"><button class="small-button allow" data-trail-load>Trace funds</button></div><small>Blocked and held attempts are not settled events. Screen an approved payment first.</small></section><section class="case-grid"><article class="case-card"><h3>Fund flow</h3><div id="trail-results"><div class="empty-guide"><b>What you will see here</b><p>Each hop shows the recorded transfer value, estimated tainted amount, bank, rail, and evidence source.</p></div></div></article><aside class="case-card"><h3>Evidence guide</h3><div class="explain-step"><i>1</i><span><b>Root case</b><small>Starting transaction that introduced the tracked value.</small></span></div><div class="explain-step"><i>2</i><span><b>Hop and rail</b><small>Subsequent settled transfer. IMPS/NEFT are simulated here.</small></span></div><div class="explain-step"><i>3</i><span><b>Proportional attribution</b><small>Risk-accounting estimate, not legal tracing of specific currency.</small></span></div><div class="case-note">Local preview · no live bank settlement.</div></aside></section>`;
+      el.querySelector('[data-trail-load]').addEventListener('click', async () => {
+        const root=el.querySelector('#trail-root').value.trim(), target=el.querySelector('#trail-results');
+        try { const d=await api(`/api/trail?root=${encodeURIComponent(root)}`);
+          if(!d.rows?.length){target.innerHTML='<div class="empty-guide"><b>No settled trail found</b><p>Use an APPROVED payment ID. The local event trail contains screened payments, not all seeded graph history.</p></div>';return;}
+          const rows=d.rows, total=rows.reduce((n,r)=>n+Number(r.amountPaise||0),0), tainted=rows.reduce((n,r)=>n+Number(r.taintedAmountPaise||0),0);
+          target.innerHTML=`<div class="trail-summary"><div><small>HOPS</small><b>${rows.length}</b></div><div><small>TRANSFER VALUE</small><b>${num(total)} paise</b></div><div><small>EST. TAINTED</small><b>${num(tainted)} paise</b></div></div><div class="flow-list">${rows.map(r=>`<div class="flow-hop"><div class="flow-hop-index">HOP ${r.hop}</div><div class="flow-hop-main"><b>${escapeHtml(r.bank||'Local bank')} · ${escapeHtml(r.rail||'UPI')}</b><span class="mono">${escapeHtml(r.fromToken||'—')} → ${escapeHtml(r.toToken||'—')}</span><small>${escapeHtml(r.provenance||'LOCAL_BANK')}</small></div><div class="flow-hop-value"><b>${num(r.amountPaise)} paise</b><span>${num(r.taintedAmountPaise)} attributed</span></div></div>`).join('')}</div>`;
+        } catch(e){target.innerHTML=`<div class="empty-guide"><b>Trace unavailable</b><p>${escapeHtml(e.message)}</p></div>`;}
+      });
     } else if (state.tab === 'attestations') {
-      const d=await api('/api/attestations');
-      el.innerHTML=`<div class="trail-panel"><h3>Consortium risk attestations</h3><p>Lifecycle and tainted value reported by participating banks. A dispute pauses hard vetoes while retaining the record for review.</p><div class="freshness-badge">Cache ${consortiumBadge()}</div></div>`+table(['TOKEN','ROOT CASE','HOP','RAIL','TAINTED AMOUNT','ROLE','STATUS','EXPIRES','VERSION'],(d.attestations||[]).map(a=>`<tr><td class="mono">${escapeHtml(a.entityToken)}</td><td class="mono">${escapeHtml(a.rootEventId)}</td><td>${a.hopIndex}</td><td>${escapeHtml(a.rail)}</td><td>${num(a.taintedAmountPaise)} paise</td><td>${escapeHtml(a.muleRole)}</td><td><span class="pill ${a.status==='ACTIVE'?'block':a.status==='DISPUTED'?'hold':'approve'}">${escapeHtml(a.status)}</span></td><td class="mono">${escapeHtml(a.expiresAt)}</td><td>${a.version}</td></tr>`));
-    } else if (state.tab === 'ledger') {
+      const [d,c]=await Promise.all([api('/api/attestations'),api('/api/consumer/status').catch(()=>({isStale:true,checkpoint:''}))]);
+      const demoRows=[{entityToken:'LOCAL-DEMO-TOKEN-01',rootEventId:'DEMO-ROOT-001',hopIndex:1,rail:'UPI',taintedAmountPaise:600000,muleRole:'COLLECTOR',status:'ACTIVE',expiresAt:'Illustrative · 24h TTL',version:1},{entityToken:'LOCAL-DEMO-TOKEN-02',rootEventId:'DEMO-ROOT-001',hopIndex:2,rail:'IMPS (simulated)',taintedAmountPaise:400000,muleRole:'DISTRIBUTOR',status:'DISPUTED',expiresAt:'Illustrative · paused for review',version:2},{entityToken:'LOCAL-DEMO-TOKEN-03',rootEventId:'DEMO-ROOT-002',hopIndex:1,rail:'NEFT (simulated)',taintedAmountPaise:250000,muleRole:'RELAY',status:'CLEARED',expiresAt:'Illustrative · root cleared',version:2}];
+      const rows=d.attestations||[], illustrative=!d.enabled&&!rows.length, shown=illustrative?demoRows:rows;
+      el.innerHTML=`<section class="case-hero"><div><span class="case-eyebrow">CONSORTIUM GOVERNANCE</span><h2>Risk alerts with review and expiry</h2><p>Attestations share a pseudonymous entity, root case, hop, amount-at-risk, status, and validity. Disputes pause enforcement; clearing a root cascades to linked alerts.</p></div><div class="case-stat"><b>${shown.length}</b><span>${illustrative?'illustrative examples':'attestation records'}</span></div></section><div class="case-note ${illustrative?'preview-note':''}">${illustrative?'LOCAL ILLUSTRATION · NOT LEDGER DATA':`DRUNIX cache ${c.isStale?'STALE':'FRESH'} · checkpoint ${escapeHtml(c.checkpoint||'—')}`}</div><section class="lifecycle-strip"><div class="life-node active"><b>ACTIVE</b><span>Visible until expiry.</span></div><div class="life-node disputed"><b>DISPUTED</b><span>Challenge pauses hard veto.</span></div><div class="life-node cleared"><b>CLEARED</b><span>Root resolution clears linked alerts.</span></div><div class="life-node expired"><b>EXPIRED</b><span>TTL ends alert validity.</span></div></section><section class="case-grid"><article class="case-card"><h3>Case register</h3>${table(['ENTITY TOKEN','ROOT CASE','HOP / RAIL','AMOUNT AT RISK','ROLE','STATUS','VALIDITY','VERSION'],shown.map(a=>`<tr><td class="mono">${escapeHtml(a.entityToken)}</td><td class="mono">${escapeHtml(a.rootEventId)}</td><td>${a.hopIndex} · ${escapeHtml(a.rail)}</td><td>${num(a.taintedAmountPaise)} paise</td><td>${escapeHtml(a.muleRole)}</td><td><span class="pill ${a.status==='ACTIVE'?'block':a.status==='DISPUTED'?'hold':'approve'}">${escapeHtml(a.status)}</span></td><td>${escapeHtml(a.expiresAt)}</td><td>${a.version}</td></tr>`))}</article><aside class="case-card"><h3>Analyst checklist</h3><div class="explain-step"><i>A</i><span><b>Privacy</b><small>Shared pseudonym; no raw account ID.</small></span></div><div class="explain-step"><i>B</i><span><b>Proportionality</b><small>Amount is estimated risk attribution.</small></span></div><div class="explain-step"><i>C</i><span><b>Freshness</b><small>Stale cache must not be treated as current evidence.</small></span></div></aside></section>`;    } else if (state.tab === 'ledger') {
       const [d, txData] = await Promise.all([api('/api/ledger'), api('/api/transactions?limit=15')]);
       txData.decisions.forEach(item => state.decisionsById.set(item.id, item));
       const overviewHtml = `
@@ -805,6 +820,7 @@ async function loadTable() {
       $('#knowledge-graph')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }));
     el.querySelectorAll('[data-explain-id]').forEach(b => b.addEventListener('click', () => openExplanationModal(b.dataset.explainId)));
+    el.querySelectorAll('[data-copy-tx]').forEach(b => b.addEventListener('click', async () => { try { await navigator.clipboard.writeText(b.dataset.copyTx); b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1200); } catch { toast(`Transaction ID: ${b.dataset.copyTx}`); } }));
     el.querySelectorAll('[data-review]').forEach(b => b.addEventListener('click', () => review(b.dataset.review, b.dataset.action)));
     el.querySelectorAll('[data-umi-submit]').forEach(b => b.addEventListener('click', () => submitUmi(b.dataset.umiSubmit, b)));
     el.querySelectorAll('[data-replay]').forEach(b => b.addEventListener('click', () => replayAudit(b.dataset.replay)));
