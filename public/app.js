@@ -657,6 +657,45 @@ function decisionRow(d) {
   </tr>`;
 }
 
+function renderMoneyTrailCase(el) {
+  const accounts=[
+    {id:'V',name:'R. Sharma',bank:'SBI',age:912,risk:12,balance:0,role:'Victim'},
+    {id:'A1',name:'Venkat Traders',bank:'HDFC',age:18,risk:91,balance:0,role:'Aggregator'},
+    {id:'A2',name:'S. Kumar',bank:'ICICI',age:9,risk:88,balance:0,role:'Mule account'},
+    {id:'A3',name:'Om Enterprises',bank:'Axis',age:33,risk:77,balance:0,role:'Mule account'},
+    {id:'A4',name:'M. Reddy',bank:'Kotak',age:12,risk:62,balance:0,role:'Cash-out mule'},
+    {id:'A5',name:'P. Nair',bank:'Yes Bank',age:420,risk:54,balance:0,role:'Dormant account'},
+    {id:'ATM',name:'ATM cash-out',bank:'Cash withdrawal',age:null,risk:96,balance:0,role:'Cash-out endpoint'},
+    {id:'A6',name:'Sunrise Mart',bank:'IDFC First',age:780,risk:24,balance:19500,role:'Merchant'}
+  ];
+  const edges=[
+    {from:'V',to:'A1',amount:50000,rail:'UPI',time:'10:02:14',status:'Moved'},
+    {from:'A1',to:'A2',amount:30000,rail:'UPI',time:'10:03:40',status:'Moved'},
+    {from:'A1',to:'A3',amount:20000,rail:'UPI',time:'10:03:52',status:'Moved'},
+    {from:'A2',to:'A4',amount:29000,rail:'IMPS',time:'10:05:10',status:'Cashed out'},
+    {from:'A3',to:'A5',amount:19500,rail:'UPI',time:'10:06:03',status:'Moved'},
+    {from:'A4',to:'ATM',amount:29000,rail:'ATM',time:'10:08:30',status:'Cashed out'},
+    {from:'A5',to:'A6',amount:19500,rail:'IMPS',time:'10:09:12',status:'Held'}
+  ];
+  const banks=['SBI','HDFC','ICICI','Axis','Kotak','Yes Bank','IDFC First'];
+  const allAccounts=Array.from({length:60},(_,i)=>({id:`ACC-${String(i+1).padStart(3,'0')}`,bank:banks[i%banks.length],ageDays:i<9?8+(i*3)%26:365+(i*17)%2400,risk:i<9?60+(i*7)%36:4+(i*11)%27}));
+  let seed=4817; const rand=()=>{seed=(seed*1664525+1013904223)>>>0;return seed/4294967296;};
+  const generated=Array.from({length:300},(_,i)=>({id:`T${101+i}`,from:allAccounts[Math.floor(rand()*60)].id,to:allAccounts[Math.floor(rand()*60)].id,amount:Math.max(100,Math.round(Math.exp(7.08+(rand()-.5)*2.2))),rail:i%20<15?'UPI':i%20<19?'IMPS':'NEFT',time:`10:${String(i%60).padStart(2,'0')}:${String(Math.floor(rand()*60)).padStart(2,'0')}`,status:i%37===0?'Held':'Settled',score:i%37===0?70+Math.floor(rand()*26):2+Math.floor(rand()*24)}));
+  state.moneyHeld ||= new Set(); state.moneySelected ||= 'A1';
+  const held=state.moneyHeld;
+  const totalLoss=50000, cashout=held.has('A4')||held.has('ATM')?0:29000, recoverable=held.size?totalLoss-cashout:21000, heldAmount=totalLoss-cashout;
+  const cols={UPI:'#3b82f6',IMPS:'#8b5cf6',ATM:'#ef4444'};
+  const nodes={V:{x:42,y:185,label:'R. Sharma'},A1:{x:205,y:185,label:'Venkat Traders'},A2:{x:390,y:95,label:'S. Kumar'},A3:{x:390,y:280,label:'Om Enterprises'},A4:{x:580,y:95,label:'M. Reddy'},A5:{x:580,y:280,label:'P. Nair'},ATM:{x:770,y:95,label:'ATM cash-out'},A6:{x:770,y:280,label:'Sunrise Mart'}};
+  const maxWidth=68, edgeSvg=edges.map(e=>{const a=nodes[e.from],b=nodes[e.to],blocked=held.has(e.from),color=cols[e.rail],w=Math.max(7,e.amount/50000*maxWidth),x1=a.x+14,x2=b.x-14,y1=a.y,y2=b.y;const d=`M ${x1} ${y1} C ${(x1+x2)/2} ${y1}, ${(x1+x2)/2} ${y2}, ${x2} ${y2}`;return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${w}" stroke-opacity="${blocked?.16:.55}" ${blocked?'stroke-dasharray="8 7"':''}/><text x="${(x1+x2)/2}" y="${(y1+y2)/2-5}" text-anchor="middle" class="sankey-label">${money(e.amount)} ${e.rail}</text>`;}).join('');
+  const nodeSvg=accounts.map(a=>{const p=nodes[a.id],active=state.moneySelected===a.id;return `<g class="sankey-account ${active?'selected':''}" data-money-node="${a.id}" tabindex="0" role="button" aria-label="Inspect ${escapeHtml(a.name)}"><rect x="${p.x-7}" y="${p.y-35}" width="14" height="70" rx="4"/><text x="${p.x}" y="${p.y-47}" text-anchor="middle" class="sankey-node-label">${escapeHtml(p.label)}</text></g>`;}).join('');
+  const selected=accounts.find(a=>a.id===state.moneySelected)||accounts[1];
+  const caseTx=generated;
+  el.innerHTML=`<div class="ops-shell"><aside class="ops-sidebar"><b>TrustMesh</b><small>Fraud operations</small><div class="ops-nav active">Money trail</div><div class="ops-nav">UPI settlement</div><div class="ops-nav">Attestations</div><small class="ops-analyst">Analyst · Swarn</small></aside><main class="ops-main"><header class="ops-case-head"><div><b>Case TM-2026-04817</b><span>UPI to IMPS mule chain · opened 15 Dec 2026, 10:20 IST</span></div><div><small>Reported loss</small><b>₹50,000</b></div><div><small>Risk score</small><b class="critical-pill">91 Critical</b></div><div><small>Status</small><b class="investigating-pill">Investigating</b></div></header><section class="ops-kpis"><div><b>${money(totalLoss)}</b><span>Reported loss</span></div><div class="red"><b>${money(cashout)}</b><span>Cashed out</span></div><div class="amber"><b>${money(heldAmount)}</b><span>Held in mule chain</span></div><div class="green"><b>${money(recoverable)}</b><span>Recoverable estimate</span></div></section><section class="ops-main-grid"><article class="ops-card sankey-card"><h3>Where the money went</h3><p class="sankey-explain">Band width represents amount. Color identifies the rail. Select an account to inspect risk signals and request a hold.</p><div class="sankey-wrap"><svg viewBox="0 0 850 370" role="img" aria-label="Money flow Sankey from victim through two mule branches to cash-out and merchant endpoints">${edgeSvg}${nodeSvg}</svg></div><div class="rail-legend"><span><i style="background:${cols.UPI}"></i>UPI</span><span><i style="background:${cols.IMPS}"></i>IMPS</span><span><i style="background:${cols.ATM}"></i>ATM / cash-out</span><span>Dashed band = hold requested</span></div></article><aside class="ops-card ops-detail"><h3>${escapeHtml(selected.name)}</h3><dl><dt>Bank</dt><dd>${escapeHtml(selected.bank)}</dd><dt>Account age</dt><dd>${selected.age===null?'—':`${selected.age} days`}</dd><dt>Held now</dt><dd>${money(selected.balance)}</dd><dt>Role</dt><dd>${escapeHtml(selected.role)}</dd></dl><div class="risk-head"><span>Risk</span><b>${selected.risk}/100</b></div><div class="risk-track"><i style="width:${selected.risk}%;background:${selected.risk>75?'#ef4444':'#f59e0b'}"></i></div><p>${selected.id==='A1'?'New merchant account received ₹50,000 and split funds across two recipients.':selected.id==='A2'?'Shared device with A3; forwarded ₹29,000 by IMPS within 90 seconds.':selected.id==='A5'?'Previously dormant account received ₹19,500 and forwarded it to a merchant.':'Inspect the linked hops, account age, and payment rail before acting.'}</p><button class="hold-account-btn" data-hold-account="${selected.id}">${held.has(selected.id)?'Hold requested ✓':'Request hold on this account'}</button><small class="detail-note">Hold action updates this case visualization only.</small></aside></section><section class="ops-card hop-ledger"><div class="ledger-head"><div><h3>Hop ledger</h3><p>7 case transfers · ${caseTx.length} cycle transactions · 60 monitored accounts</p></div><span class="status-chip">CASE UNDER REVIEW</span></div><div class="ops-table-scroll"><table class="ops-table"><thead><tr><th>#</th><th>Transfer</th><th>Amount</th><th>Rail</th><th>Time</th><th>Status</th></tr></thead><tbody>${edges.map((e,i)=>`<tr><td>${i+1}</td><td>${escapeHtml(accounts.find(a=>a.id===e.from)?.name||e.from)} → ${escapeHtml(accounts.find(a=>a.id===e.to)?.name||e.to)}</td><td>${money(e.amount)}</td><td><span class="rail-tag ${e.rail.toLowerCase()}">${e.rail}</span></td><td>10:${e.time}</td><td>${held.has(e.from)?'Hold requested':e.status}</td></tr>`).join('')}</tbody></table></div></section></main></div>`;
+  el.querySelectorAll('[data-money-node]').forEach(g=>g.addEventListener('click',()=>{state.moneySelected=g.dataset.moneyNode;renderMoneyTrailCase(el);}));
+  el.querySelectorAll('[data-money-node]').forEach(g=>g.addEventListener('keydown',ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();state.moneySelected=g.dataset.moneyNode;renderMoneyTrailCase(el);}}));
+  el.querySelector('[data-hold-account]')?.addEventListener('click',()=>{held.add(selected.id);toast(`Hold request recorded for ${selected.name}`);renderMoneyTrailCase(el);});
+}
+
 async function loadTable() {
   const el = $('#table-container');
   try {
@@ -743,6 +782,8 @@ async function loadTable() {
         <td class="mono">${new Date(r.at).toLocaleString('en-IN')}</td>
       </tr>`));
     } else if (state.tab === 'money-trail') {
+      renderMoneyTrailCase(el);
+      return;
       el.innerHTML = `<section class="case-hero"><div><span class="case-eyebrow">INVESTIGATION WORKSPACE</span><h2>Follow value across payment hops</h2><p>Trace settled transfers, compare total value with its estimated tainted share, and inspect which institution and rail recorded each hop.</p></div><div class="case-stat"><b>4 hops</b><span>bounded local trace</span></div></section><section class="case-search"><label for="trail-root">Transaction or event ID</label><div class="trail-controls"><input id="trail-root" placeholder="Paste an APPROVED transaction ID"><button class="small-button allow" data-trail-load>Trace funds</button></div><small>Blocked and held attempts are not settled events. Screen an approved payment first.</small></section><section class="case-grid"><article class="case-card"><h3>Fund flow</h3><div id="trail-results"><div class="empty-guide"><b>What you will see here</b><p>Each hop shows the recorded transfer value, estimated tainted amount, bank, rail, and evidence source.</p></div></div></article><aside class="case-card"><h3>Evidence guide</h3><div class="explain-step"><i>1</i><span><b>Root case</b><small>Starting transaction that introduced the tracked value.</small></span></div><div class="explain-step"><i>2</i><span><b>Hop and rail</b><small>Subsequent settled transfer. IMPS/NEFT are simulated here.</small></span></div><div class="explain-step"><i>3</i><span><b>Proportional attribution</b><small>Risk-accounting estimate, not legal tracing of specific currency.</small></span></div><div class="case-note">Local preview · no live bank settlement.</div></aside></section>`;
       el.querySelector('[data-trail-load]').addEventListener('click', async () => {
         const root=el.querySelector('#trail-root').value.trim(), target=el.querySelector('#trail-results');
